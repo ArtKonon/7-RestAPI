@@ -70,7 +70,7 @@ templ LoginContent(name string, email string, feedback string, savedName string,
 		</script>
 
 		if savedName != "" || savedEmail != "" || savedFeedback != "" {
-			<p class="welcome-text">Saved profile: { savedName } · { savedEmail }</p>
+			<p class="welcome-text">Saved profile: { savedName } &middot; { savedEmail }</p>
 		}
 	</main>
 }

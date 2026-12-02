@@ -1,83 +1,85 @@
 package web
 
 import (
+	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"libratrack/internal/model"
+	"libratrack/internal/repository"
 	pages "libratrack/web/templates/pages"
 	"libratrack/web/templates/partials"
 )
 
+// maxPrice is the largest value of the NUMERIC(10, 2) price column.
+const maxPrice = 99999999.99
+
+// ListBooksPage handles GET /books?q=. The search matches title, author and category.
 func (h *Handler) ListBooksPage(w http.ResponseWriter, r *http.Request) {
-	profile := readProfileCookie(r)
-	books := h.repo.List()
+	profile := h.readProfile(r)
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	books, err := h.repo.List(r.Context(), repository.BookFilter{Search: query})
+	if err != nil {
+		serverError(w, err)
+		return
+	}
 	items := make([]partials.BookItem, 0, len(books))
 	for _, book := range books {
 		items = append(items, toBookItem(book))
 	}
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	items = filterBookItems(items, query)
-	page := pages.BooksPage(items, profile.Name, query)
-	h.renderPage(w, r, page, pages.BooksContent(items, profile.Name, query), http.StatusOK)
+	h.renderPage(w, r, pages.BooksPage(items, profile.Name, query), pages.BooksContent(items, profile.Name, query), http.StatusOK)
 }
 
+// NewBookPage handles GET /books/new.
 func (h *Handler) NewBookPage(w http.ResponseWriter, r *http.Request) {
-	form := partials.BookForm{
-		Action: "/books",
-		Status: "available",
-	}
-	page := pages.BookFormPage(form, "Create book")
-	h.renderPage(w, r, page, pages.BookFormContent(form, "Create book"), http.StatusOK)
+	h.renderBookForm(w, r, partials.BookForm{Action: "/books", Status: model.BookStatusAvailable}, "Create book", http.StatusOK)
 }
 
-func (h *Handler) CreateBookPage(w http.ResponseWriter, r *http.Request) {
-	h.NewBookPage(w, r)
-}
-
+// CreateBook handles POST /books. An invalid form is shown again with the error.
 func (h *Handler) CreateBook(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid form data", http.StatusBadRequest)
 		return
 	}
-	form, err := parseBookForm(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	form := parseBookForm(r)
+	form.Action = "/books"
+	if form.Error != "" {
+		h.renderBookForm(w, r, form, "Create book", http.StatusUnprocessableEntity)
 		return
 	}
-	if h.repo == nil {
-		http.Error(w, "book repository unavailable", http.StatusInternalServerError)
+	if _, err := h.repo.Create(r.Context(), newBookFromForm(form)); err != nil {
+		h.renderBookFormError(w, r, form, "Create book", err)
 		return
 	}
-	book := toBookModel(form)
-	h.repo.Create(book)
 	http.Redirect(w, r, "/books", http.StatusSeeOther)
 }
 
+// EditBookPage handles GET /books/{id}/edit.
 func (h *Handler) EditBookPage(w http.ResponseWriter, r *http.Request) {
-	id, err := parseBookIDFromRequestPath(r.URL.Path)
-	if err != nil {
+	id, ok := bookID(r)
+	if !ok {
 		http.Error(w, "invalid book id", http.StatusBadRequest)
 		return
 	}
-	if h.repo == nil {
-		http.Error(w, "book repository unavailable", http.StatusInternalServerError)
-		return
-	}
-	book, ok := h.repo.GetByID(id)
-	if !ok {
+	book, err := h.repo.GetByID(r.Context(), id)
+	if errors.Is(err, repository.ErrNotFound) {
 		http.Error(w, "book not found", http.StatusNotFound)
 		return
 	}
-	form := toBookForm(book)
-	form.Action = "/books/" + strconv.Itoa(id)
-	page := pages.BookFormPage(form, "Edit book")
-	h.renderPage(w, r, page, pages.BookFormContent(form, "Edit book"), http.StatusOK)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	h.renderBookForm(w, r, toBookForm(book), "Edit book", http.StatusOK)
 }
 
+// UpdateBook handles POST /books/{id}. Fields the form does not show (published year,
+// description) keep their stored values.
 func (h *Handler) UpdateBook(w http.ResponseWriter, r *http.Request) {
-	id, err := parseBookIDFromRequestPath(r.URL.Path)
-	if err != nil {
+	id, ok := bookID(r)
+	if !ok {
 		http.Error(w, "invalid book id", http.StatusBadRequest)
 		return
 	}
@@ -85,68 +87,220 @@ func (h *Handler) UpdateBook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid form data", http.StatusBadRequest)
 		return
 	}
-	form, err := parseBookForm(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if h.repo == nil {
-		http.Error(w, "book repository unavailable", http.StatusInternalServerError)
-		return
-	}
-	book := toBookModel(form)
-	if _, ok := h.repo.Update(id, book); !ok {
+	ctx := r.Context()
+	book, err := h.repo.GetByID(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
 		http.Error(w, "book not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+
+	form := parseBookForm(r)
+	form.ID, form.Action = id, "/books/"+strconv.Itoa(id)
+	if form.Error != "" {
+		h.renderBookForm(w, r, form, "Edit book", http.StatusUnprocessableEntity)
+		return
+	}
+	applyBookForm(&book, form)
+	if _, err := h.repo.Update(ctx, id, book); err != nil {
+		h.renderBookFormError(w, r, form, "Edit book", err)
 		return
 	}
 	http.Redirect(w, r, "/books", http.StatusSeeOther)
 }
 
+// DeleteBook handles DELETE /books/{id}. htmx removes the table row on 200.
 func (h *Handler) DeleteBook(w http.ResponseWriter, r *http.Request) {
-	id, err := parseBookIDFromRequestPath(r.URL.Path)
-	if err != nil {
+	id, ok := bookID(r)
+	if !ok {
 		http.Error(w, "invalid book id", http.StatusBadRequest)
 		return
 	}
-	if h.repo == nil {
-		http.Error(w, "book repository unavailable", http.StatusInternalServerError)
-		return
-	}
-	if !h.repo.Delete(id) {
+	err := h.repo.Delete(r.Context(), id)
+	if errors.Is(err, repository.ErrNotFound) {
 		http.Error(w, "book not found", http.StatusNotFound)
 		return
 	}
-	if r.Header.Get("HX-Request") == "true" {
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if isHTMX(r) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 	http.Redirect(w, r, "/books", http.StatusSeeOther)
 }
 
-func (h *Handler) SearchBooks(w http.ResponseWriter, r *http.Request) {
-	term := strings.TrimSpace(r.URL.Query().Get("q"))
-	books := h.repo.List()
-	items := make([]partials.BookItem, 0, len(books))
-	for _, book := range books {
-		items = append(items, toBookItem(book))
-	}
-	filtered := filterBookItems(items, term)
-	h.renderPage(w, r, pages.BooksPage(filtered, readProfileCookie(r).Name, term), pages.BooksContent(filtered, readProfileCookie(r).Name, term), http.StatusOK)
+func (h *Handler) renderBookForm(w http.ResponseWriter, r *http.Request, form partials.BookForm, title string, status int) {
+	h.renderPage(w, r, pages.BookFormPage(form, title), pages.BookFormContent(form, title), status)
 }
 
-func filterBookItems(items []partials.BookItem, query string) []partials.BookItem {
-	term := strings.TrimSpace(query)
-	if term == "" {
-		return items
+// renderBookFormError shows a repository error next to the submitted form.
+func (h *Handler) renderBookFormError(w http.ResponseWriter, r *http.Request, form partials.BookForm, title string, err error) {
+	switch {
+	case errors.Is(err, repository.ErrConflict):
+		form.Error = "A book with this ISBN already exists."
+		h.renderBookForm(w, r, form, title, http.StatusConflict)
+	case errors.Is(err, repository.ErrInvalidReference):
+		form.Error = "Author and category are required."
+		h.renderBookForm(w, r, form, title, http.StatusUnprocessableEntity)
+	case errors.Is(err, repository.ErrNotFound):
+		http.Error(w, "book not found", http.StatusNotFound)
+	default:
+		serverError(w, err)
 	}
-	needle := strings.ToLower(term)
-	filtered := make([]partials.BookItem, 0, len(items))
-	for _, item := range items {
-		if strings.Contains(strings.ToLower(item.Title), needle) ||
-			strings.Contains(strings.ToLower(item.Author), needle) ||
-			strings.Contains(strings.ToLower(item.Category), needle) {
-			filtered = append(filtered, item)
+}
+
+// bookID reads the {id} path value, which app.registerWebRoutes copies from gin.
+func bookID(r *http.Request) (int, bool) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	return id, err == nil && id > 0
+}
+
+// parseBookForm reads the submitted form. Form.Error describes the first problem.
+func parseBookForm(r *http.Request) partials.BookForm {
+	form := partials.BookForm{
+		Title:    strings.TrimSpace(r.FormValue("title")),
+		ISBN:     strings.TrimSpace(r.FormValue("isbn")),
+		Author:   strings.Join(splitAuthors(r.FormValue("author")), ", "),
+		Category: strings.TrimSpace(r.FormValue("category")),
+		Price:    strings.TrimSpace(r.FormValue("price")),
+	}
+	status, statusOK := normalizeBookStatus(r.FormValue("status"))
+	form.Status = status
+	_, priceOK := parsePrice(form.Price)
+
+	switch {
+	case form.Title == "":
+		form.Error = "Title is required."
+	case form.ISBN == "":
+		form.Error = "ISBN is required."
+	case form.Author == "":
+		form.Error = "Author is required."
+	case form.Category == "":
+		form.Error = "Category is required."
+	case !statusOK:
+		form.Error = "Status must be Available, Checked out or Archived."
+	case !priceOK:
+		form.Error = "Price must be a number from 0 to 99999999.99."
+	}
+	return form
+}
+
+func newBookFromForm(form partials.BookForm) model.Book {
+	price, _ := parsePrice(form.Price)
+	return model.Book{
+		Title:    form.Title,
+		ISBN:     form.ISBN,
+		Status:   form.Status,
+		Price:    price,
+		Category: model.Category{Name: form.Category},
+		Authors:  authorsByName(splitAuthors(form.Author)),
+	}
+}
+
+// applyBookForm copies a valid form onto a stored book. The category and author
+// records are replaced only when their names changed, so their ids are kept otherwise.
+func applyBookForm(book *model.Book, form partials.BookForm) {
+	book.Title = form.Title
+	book.ISBN = form.ISBN
+	book.Status = form.Status
+	book.Price, _ = parsePrice(form.Price)
+	if form.Category != book.Category.Name {
+		book.CategoryID = 0
+		book.Category = model.Category{Name: form.Category}
+	}
+	if form.Author != book.AuthorNames() {
+		book.Authors = authorsByName(splitAuthors(form.Author))
+	}
+}
+
+func toBookForm(book model.Book) partials.BookForm {
+	return partials.BookForm{
+		ID:       book.ID,
+		Title:    book.Title,
+		ISBN:     book.ISBN,
+		Author:   book.AuthorNames(),
+		Category: book.Category.Name,
+		Status:   statusOrDefault(book.Status),
+		Price:    formatPrice(book.Price),
+		Action:   "/books/" + strconv.Itoa(book.ID),
+	}
+}
+
+func toBookItem(book model.Book) partials.BookItem {
+	return partials.BookItem{
+		ID:       book.ID,
+		Title:    book.Title,
+		ISBN:     book.ISBN,
+		Author:   book.AuthorNames(),
+		Category: book.Category.Name,
+		Status:   statusOrDefault(book.Status),
+		Price:    formatPrice(book.Price),
+	}
+}
+
+// splitAuthors splits "A, B" into trimmed, non-empty names.
+func splitAuthors(raw string) []string {
+	names := make([]string, 0, 1)
+	for _, name := range strings.Split(raw, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
 		}
 	}
-	return filtered
+	return names
+}
+
+func authorsByName(names []string) []model.Author {
+	authors := make([]model.Author, 0, len(names))
+	for _, name := range names {
+		authors = append(authors, model.Author{FullName: name})
+	}
+	return authors
+}
+
+// normalizeBookStatus accepts the status values and "checked out"; empty means available.
+func normalizeBookStatus(raw string) (string, bool) {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	switch value {
+	case "":
+		return model.BookStatusAvailable, true
+	case "checked out":
+		return model.BookStatusCheckedOut, true
+	}
+	if model.IsValidBookStatus(value) {
+		return value, true
+	}
+	return model.BookStatusAvailable, false
+}
+
+func statusOrDefault(status string) string {
+	if status == "" {
+		return model.BookStatusAvailable
+	}
+	return status
+}
+
+// parsePrice parses an optional price and rounds it to cents. Empty means no price.
+func parsePrice(raw string) (*float64, bool) {
+	if raw == "" {
+		return nil, true
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > maxPrice {
+		return nil, false
+	}
+	rounded := math.Round(value*100) / 100
+	return &rounded, true
+}
+
+func formatPrice(price *float64) string {
+	if price == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*price, 'f', 2, 64)
 }

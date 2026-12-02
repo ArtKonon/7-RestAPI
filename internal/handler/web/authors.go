@@ -2,75 +2,57 @@ package web
 
 import (
 	"net/http"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 
 	"libratrack/internal/model"
+	"libratrack/internal/repository"
 	pages "libratrack/web/templates/pages"
 )
 
+// defaultAuthorBio is shown for authors without a biography.
+const defaultAuthorBio = "This author is present in the catalog and starts a new reading path with each new title."
+
+// AuthorsPage handles GET /authors?q=. Authors are collected from the books, so every
+// listed author has at least one book.
 func (h *Handler) AuthorsPage(w http.ResponseWriter, r *http.Request) {
-	profile := readProfileCookie(r)
+	profile := h.readProfile(r)
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	alert := ""
-	if r.URL.Query().Get("error") == "published" {
-		alert = "This author is published."
+	cards, err := h.authorCards(r)
+	if err != nil {
+		serverError(w, err)
+		return
 	}
-	cards := collectAuthorCards(h.repo.List())
 	filtered := make([]pages.AuthorCard, 0, len(cards))
 	for _, card := range cards {
-		if query != "" && !matchesAuthorQuery(card.Name, card.Books, card.Bio, query) {
-			continue
+		if matchesAuthorQuery(card, query) {
+			filtered = append(filtered, card)
 		}
-		filtered = append(filtered, card)
 	}
-	page := pages.AuthorsPage(filtered, profile.Name, query, alert)
-	h.renderPage(w, r, page, pages.AuthorsContent(filtered, profile.Name, query, alert), http.StatusOK)
+	h.renderPage(w, r, pages.AuthorsPage(filtered, profile.Name, query), pages.AuthorsContent(filtered, profile.Name, query), http.StatusOK)
 }
 
-func (h *Handler) NewAuthorPage(w http.ResponseWriter, r *http.Request) {
-	profile := readProfileCookie(r)
-	page := pages.AuthorFormPage(pages.AuthorForm{UserName: profile.Name}, "Create author")
-	h.renderPage(w, r, page, pages.AuthorFormContent(pages.AuthorForm{UserName: profile.Name}, "Create author"), http.StatusOK)
-}
-
-func (h *Handler) CreateAuthor(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
-		return
-	}
-	name := strings.TrimSpace(r.FormValue("name"))
-	bio := strings.TrimSpace(r.FormValue("bio"))
-	if name == "" {
-		http.Error(w, "author name is required", http.StatusBadRequest)
-		return
-	}
-	book := model.Book{
-		Title:    "Author profile: " + name,
-		ISBN:     "AUTHOR-" + strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(name), " ", "-")),
-		Category: model.Category{Name: "Author"},
-		Authors:  []model.Author{{FullName: name, Bio: authorBioValue(bio)}},
-	}
-	h.repo.Create(book)
-	http.Redirect(w, r, "/authors", http.StatusSeeOther)
-}
-
+// EditAuthorPage handles GET /authors/{name}/edit.
 func (h *Handler) EditAuthorPage(w http.ResponseWriter, r *http.Request) {
-	profile := readProfileCookie(r)
-	name := strings.TrimSpace(parseAuthorNameFromPath(r.URL.Path, "edit"))
-	cards := collectAuthorCards(h.repo.List())
+	profile := h.readProfile(r)
+	name := strings.TrimSpace(r.PathValue("name"))
+	cards, err := h.authorCards(r)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
 	for _, card := range cards {
 		if card.Name == name {
-			page := pages.AuthorEditPage(card, profile.Name)
-			h.renderPage(w, r, page, pages.AuthorEditContent(card, profile.Name), http.StatusOK)
+			h.renderPage(w, r, pages.AuthorEditPage(card, profile.Name), pages.AuthorEditContent(card, profile.Name), http.StatusOK)
 			return
 		}
 	}
 	http.NotFound(w, r)
 }
 
+// UpdateAuthor handles POST /authors/{name}: it renames the author and sets the bio.
+// The hidden old_name field is preferred to the path, which may be encoded differently.
 func (h *Handler) UpdateAuthor(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid form data", http.StatusBadRequest)
@@ -78,80 +60,41 @@ func (h *Handler) UpdateAuthor(w http.ResponseWriter, r *http.Request) {
 	}
 	oldName := strings.TrimSpace(r.FormValue("old_name"))
 	if oldName == "" {
-		oldName = strings.TrimSpace(parseAuthorNameFromPath(r.URL.Path, ""))
+		oldName = strings.TrimSpace(r.PathValue("name"))
 	}
 	newName := strings.TrimSpace(r.FormValue("name"))
-	bio := strings.TrimSpace(r.FormValue("bio"))
 	if oldName == "" || newName == "" {
 		http.Error(w, "author name is required", http.StatusBadRequest)
 		return
 	}
-	books := h.repo.List()
-	updated := false
-	for _, book := range books {
-		changed := false
-		for i, author := range book.Authors {
-			if !strings.EqualFold(strings.TrimSpace(author.FullName), oldName) {
-				continue
-			}
-			author.FullName = newName
-			author.Bio = authorBioValue(bio)
-			book.Authors[i] = author
-			changed = true
-		}
-		if changed {
-			h.repo.Update(book.ID, book)
-			updated = true
-		}
+
+	var bio *string
+	if value := strings.TrimSpace(r.FormValue("bio")); value != "" {
+		bio = &value
 	}
-	if !updated {
+	changed, err := h.repo.RenameAuthor(r.Context(), oldName, newName, bio)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if changed == 0 {
 		http.NotFound(w, r)
 		return
 	}
 	http.Redirect(w, r, "/authors", http.StatusSeeOther)
 }
 
-func (h *Handler) DeleteAuthor(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimSpace(parseAuthorNameFromPath(r.URL.Path, "delete"))
-	if name == "" {
-		http.Error(w, "author name is required", http.StatusBadRequest)
-		return
+func (h *Handler) authorCards(r *http.Request) ([]pages.AuthorCard, error) {
+	books, err := h.repo.List(r.Context(), repository.BookFilter{})
+	if err != nil {
+		return nil, err
 	}
-	books := h.repo.List()
-	for _, book := range books {
-		for _, author := range book.Authors {
-			if strings.TrimSpace(author.FullName) == name {
-				http.Redirect(w, r, "/authors?error=published", http.StatusSeeOther)
-				return
-			}
-		}
-	}
-	for _, book := range books {
-		filtered := make([]model.Author, 0, len(book.Authors))
-		for _, author := range book.Authors {
-			if strings.TrimSpace(author.FullName) == name {
-				continue
-			}
-			filtered = append(filtered, author)
-		}
-		if len(filtered) != len(book.Authors) {
-			book.Authors = filtered
-			h.repo.Update(book.ID, book)
-		}
-	}
-	http.Redirect(w, r, "/authors", http.StatusSeeOther)
+	return collectAuthorCards(books), nil
 }
 
-func authorBioValue(value string) *string {
-	v := strings.TrimSpace(value)
-	if v == "" {
-		return nil
-	}
-	return &v
-}
-
+// collectAuthorCards groups books by author name, in order of first appearance.
 func collectAuthorCards(books []model.Book) []pages.AuthorCard {
-	byAuthor := make(map[string]pages.AuthorCard)
+	byAuthor := make(map[string]*pages.AuthorCard)
 	order := make([]string, 0)
 	for _, book := range books {
 		for _, author := range book.Authors {
@@ -159,76 +102,47 @@ func collectAuthorCards(books []model.Book) []pages.AuthorCard {
 			if name == "" {
 				continue
 			}
-			if _, exists := byAuthor[name]; !exists {
+			card, exists := byAuthor[name]
+			if !exists {
+				card = &pages.AuthorCard{Name: name}
+				byAuthor[name] = card
 				order = append(order, name)
-				byAuthor[name] = pages.AuthorCard{Name: name, Books: nil}
 			}
-			card := byAuthor[name]
-			card.Books = append(card.Books, pages.AuthorBook{ID: book.ID, Title: book.Title, URL: "/books/" + strconv.Itoa(book.ID) + "/edit"})
-			if author.Bio != nil {
-				if bio := strings.TrimSpace(*author.Bio); bio != "" {
-					card.Bio = bio
-				}
+			card.Books = append(card.Books, pages.AuthorBook{
+				ID:    book.ID,
+				Title: book.Title,
+				URL:   "/books/" + strconv.Itoa(book.ID) + "/edit",
+			})
+			if author.Bio != nil && strings.TrimSpace(*author.Bio) != "" {
+				card.Bio = strings.TrimSpace(*author.Bio)
 			}
-			if strings.TrimSpace(card.Bio) == "" {
-				card.Bio = authorBio(author)
-			}
-			byAuthor[name] = card
 		}
 	}
+
 	cards := make([]pages.AuthorCard, 0, len(order))
 	for _, name := range order {
 		card := byAuthor[name]
+		if card.Bio == "" {
+			card.Bio = defaultAuthorBio
+		}
 		sort.Slice(card.Books, func(i, j int) bool { return card.Books[i].Title < card.Books[j].Title })
-		cards = append(cards, card)
+		cards = append(cards, *card)
 	}
 	return cards
 }
 
-func parseAuthorNameFromPath(rawPath string, suffix string) string {
-	trimmed := strings.Trim(rawPath, "/")
-	if trimmed == "" {
-		return ""
-	}
-	if strings.HasPrefix(trimmed, "authors/") {
-		trimmed = strings.TrimPrefix(trimmed, "authors/")
-	}
-	if suffix != "" && strings.HasSuffix(trimmed, "/"+suffix) {
-		trimmed = strings.TrimSuffix(trimmed, "/"+suffix)
-	}
-	decoded, err := url.QueryUnescape(trimmed)
-	if err != nil {
-		decoded = trimmed
-	}
-	decoded = strings.TrimSpace(decoded)
-	if decoded == "" {
-		return ""
-	}
-	return decoded
-}
-
-func authorBio(author model.Author) string {
-	if author.Bio != nil {
-		bio := strings.TrimSpace(*author.Bio)
-		if bio != "" {
-			return bio
-		}
-	}
-	return "This author is present in the catalog and starts a new reading path with each new title."
-}
-
-func matchesAuthorQuery(name string, books []pages.AuthorBook, bio string, query string) bool {
+func matchesAuthorQuery(card pages.AuthorCard, query string) bool {
 	needle := strings.ToLower(strings.TrimSpace(query))
 	if needle == "" {
 		return true
 	}
-	if strings.Contains(strings.ToLower(name), needle) {
+	if strings.Contains(strings.ToLower(card.Name), needle) || strings.Contains(strings.ToLower(card.Bio), needle) {
 		return true
 	}
-	for _, book := range books {
+	for _, book := range card.Books {
 		if strings.Contains(strings.ToLower(book.Title), needle) {
 			return true
 		}
 	}
-	return strings.Contains(strings.ToLower(bio), needle)
+	return false
 }

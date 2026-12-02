@@ -1,29 +1,19 @@
 package repository
 
 import (
+	"errors"
 	"fmt"
-	"os"
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
-	"gorm.io/gorm"
 )
 
-func Migrate(db *gorm.DB) error {
-	_ = db
-	return nil
-}
-
+// RunMigrations applies every pending up migration from migrationsPath. The schema is
+// managed only by these SQL files; GORM never creates or alters tables.
 func RunMigrations(databaseURL, migrationsPath string) error {
 	if databaseURL == "" {
-		databaseURL = os.Getenv("DATABASE_URL")
-	}
-	if databaseURL == "" {
-		return fmt.Errorf("database URL is empty")
-	}
-	if migrationsPath == "" {
-		migrationsPath = os.Getenv("MIGRATIONS_PATH")
+		return errors.New("database URL is empty")
 	}
 	if migrationsPath == "" {
 		migrationsPath = "migrations"
@@ -37,7 +27,7 @@ func RunMigrations(databaseURL, migrationsPath string) error {
 		_, _ = m.Close()
 	}()
 
-	if err := m.Up(); err != nil && err != migrate.ErrNoChange {
+	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
 	return nil

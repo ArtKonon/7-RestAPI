@@ -4,38 +4,37 @@ import (
 	"net/http"
 	"strings"
 
-	"libratrack/internal/auth"
-
 	"github.com/gin-gonic/gin"
+
+	"libratrack/internal/apierror"
+	"libratrack/internal/auth"
 )
 
+// Keys under which AuthMiddleware stores the token claims in the gin context.
+const (
+	ContextUserID = "user_id"
+	ContextRole   = "role"
+)
+
+// AuthMiddleware requires "Authorization: Bearer <token>" with a valid, unexpired
+// token and stores the user id and role in the context.
 func AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		authorization := strings.TrimSpace(c.GetHeader("Authorization"))
-		parts := strings.SplitN(authorization, " ", 2)
-		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"error": gin.H{
-					"code":    "unauthorized",
-					"message": "unauthorized",
-				},
-			})
+		scheme, token, found := strings.Cut(strings.TrimSpace(c.GetHeader("Authorization")), " ")
+		token = strings.TrimSpace(token)
+		if !found || !strings.EqualFold(scheme, "Bearer") || token == "" {
+			apierror.Write(c, http.StatusUnauthorized, apierror.CodeUnauthorized, "unauthorized")
 			return
 		}
 
-		claims, err := auth.ParseToken(strings.TrimSpace(parts[1]))
+		claims, err := auth.ParseToken(token)
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"error": gin.H{
-					"code":    "unauthorized",
-					"message": "unauthorized",
-				},
-			})
+			apierror.Write(c, http.StatusUnauthorized, apierror.CodeUnauthorized, "unauthorized")
 			return
 		}
 
-		c.Set("user_id", claims.UserID)
-		c.Set("role", claims.Role)
+		c.Set(ContextUserID, claims.UserID)
+		c.Set(ContextRole, claims.Role)
 		c.Next()
 	}
 }

@@ -20,32 +20,11 @@ templ BookFormContent(form partials.BookForm, title string) {
 				</div>
 			</div>
 		</header>
-
+		if form.Error != "" {
+			@partials.ErrorState(form.Error)
+		}
 		<form class="book-form" method="post" action={ form.Action }>
-			<div class="field-group">
-				<div class="field">
-					<label for="title">Title</label>
-					<input id="title" name="title" type="text" value={ form.Title } required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')" />
-				</div>
-				<div class="field">
-					<label for="author">Author</label>
-					<input id="author" name="author" type="text" value={ form.Author } required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')" />
-				</div>
-			</div>
-			<div class="field-group">
-				<div class="field">
-					<label for="category">Category</label>
-					<input id="category" name="category" type="text" value={ form.Category } required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')" />
-				</div>
-				<div class="field">
-					<label for="status">Status</label>
-					<input id="status" name="status" type="text" value={ form.Status } />
-				</div>
-			</div>
-			<div class="field">
-				<label for="price">Price</label>
-				<input id="price" name="price" type="text" value={ form.Price } />
-			</div>
+			@partials.BookFormFields(form)
 			<div class="form-actions left">
 				<a class="button secondary" href="/books">Back to list</a>
 				<button class="button primary" type="submit">Save</button>

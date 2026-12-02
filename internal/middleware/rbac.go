@@ -2,46 +2,27 @@ package middleware
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/gin-gonic/gin"
+
+	"libratrack/internal/apierror"
 )
 
+// RequireRole lets the request through only when the role stored by AuthMiddleware is
+// one of allowed: 401 without a role, 403 with a role that is not allowed.
+// It must run after AuthMiddleware.
 func RequireRole(allowed ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		roleValue, exists := c.Get("role")
-		if !exists {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"error": gin.H{
-					"code":    "unauthorized",
-					"message": "unauthorized",
-				},
-			})
+		role := c.GetString(ContextRole)
+		if role == "" {
+			apierror.Write(c, http.StatusUnauthorized, apierror.CodeUnauthorized, "unauthorized")
 			return
 		}
-
-		role, ok := roleValue.(string)
-		if !ok || role == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"error": gin.H{
-					"code":    "unauthorized",
-					"message": "unauthorized",
-				},
-			})
+		if !slices.Contains(allowed, role) {
+			apierror.Write(c, http.StatusForbidden, apierror.CodeForbidden, "forbidden")
 			return
 		}
-
-		for _, allowedRole := range allowed {
-			if role == allowedRole {
-				c.Next()
-				return
-			}
-		}
-
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-			"error": gin.H{
-				"code":    "forbidden",
-				"message": "forbidden",
-			},
-		})
+		c.Next()
 	}
 }

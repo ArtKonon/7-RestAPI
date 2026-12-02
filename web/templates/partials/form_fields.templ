@@ -1,38 +1,79 @@
 package partials
 
+import (
+	"libratrack/internal/model"
+)
+
+// BookForm is the state of the create and edit book form.
 type BookForm struct {
 	ID       int
 	Title    string
+	ISBN     string
 	Author   string
 	Category string
 	Status   string
 	Price    string
 	Action   string
+	// Error is shown above the form when the last submit was rejected.
+	Error string
+}
+
+// StatusOption is one entry of the status select.
+type StatusOption struct {
+	Value string
+	Label string
+}
+
+// BookStatusOptions lists the statuses a book can have, in display order.
+var BookStatusOptions = []StatusOption{
+	{Value: model.BookStatusAvailable, Label: "Available"},
+	{Value: model.BookStatusCheckedOut, Label: "Checked out"},
+	{Value: model.BookStatusArchived, Label: "Archived"},
+}
+
+// StatusLabel returns the display name of a book status.
+func StatusLabel(value string) string {
+	for _, option := range BookStatusOptions {
+		if option.Value == value {
+			return option.Label
+		}
+	}
+	return value
 }
 
 templ BookFormFields(form BookForm) {
 	<div class="field-group">
 		<div class="field">
 			<label for="title">Title</label>
-			<input id="title" name="title" type="text" value={ form.Title } required />
+			<input id="title" name="title" type="text" value={ form.Title } required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')"/>
 		</div>
 		<div class="field">
-			<label for="author">Author</label>
-			<input id="author" name="author" type="text" value={ form.Author } required />
+			<label for="isbn">ISBN</label>
+			<input id="isbn" name="isbn" type="text" value={ form.ISBN } required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')"/>
 		</div>
 	</div>
 	<div class="field-group">
 		<div class="field">
-			<label for="category">Category</label>
-			<input id="category" name="category" type="text" value={ form.Category } required />
+			<label for="author">Author</label>
+			<input id="author" name="author" type="text" value={ form.Author } placeholder="Separate several authors with commas" required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')"/>
 		</div>
 		<div class="field">
-			<label for="status">Status</label>
-			<input id="status" name="status" type="text" value={ form.Status } />
+			<label for="category">Category</label>
+			<input id="category" name="category" type="text" value={ form.Category } required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')"/>
 		</div>
 	</div>
-	<div class="field">
-		<label for="price">Price</label>
-		<input id="price" name="price" type="text" value={ form.Price } />
+	<div class="field-group">
+		<div class="field">
+			<label for="status">Status</label>
+			<select id="status" name="status">
+				for _, option := range BookStatusOptions {
+					<option value={ option.Value } selected?={ option.Value == form.Status }>{ option.Label }</option>
+				}
+			</select>
+		</div>
+		<div class="field">
+			<label for="price">Price</label>
+			<input id="price" name="price" type="number" min="0" max="99999999.99" step="0.01" inputmode="decimal" value={ form.Price }/>
+		</div>
 	</div>
 }

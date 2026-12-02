@@ -2,9 +2,11 @@ package partials
 
 import "strconv"
 
+// BookItem is one row of the books table.
 type BookItem struct {
 	ID       int
 	Title    string
+	ISBN     string
 	Author   string
 	Category string
 	Status   string
@@ -14,9 +16,10 @@ type BookItem struct {
 templ ItemRow(item BookItem) {
 	<tr id={ "book-row-" + strconv.Itoa(item.ID) }>
 		<td>{ item.Title }</td>
+		<td>{ item.ISBN }</td>
 		<td>{ item.Author }</td>
 		<td>{ item.Category }</td>
-		<td>{ item.Status }</td>
+		<td>{ StatusLabel(item.Status) }</td>
 		<td>{ item.Price }</td>
 		<td class="actions">
 			<a class="button small secondary" href={ "/books/" + strconv.Itoa(item.ID) + "/edit" }>Edit</a>

@@ -19,11 +19,11 @@ type AuthorCard struct {
 	Books []AuthorBook
 }
 
-templ AuthorsPage(authors []AuthorCard, userName string, query string, alert string) {
-	@layout.Base("Authors", AuthorsContent(authors, userName, query, alert))
+templ AuthorsPage(authors []AuthorCard, userName string, query string) {
+	@layout.Base("Authors", AuthorsContent(authors, userName, query))
 }
 
-templ AuthorsContent(authors []AuthorCard, userName string, query string, alert string) {
+templ AuthorsContent(authors []AuthorCard, userName string, query string) {
 	<main class="container">
 		@partials.MainNav("authors")
 		<header class="topbar">
@@ -68,13 +68,8 @@ templ AuthorsContent(authors []AuthorCard, userName string, query string, alert 
 								</ul>
 							</td>
 							<td class="actions">
-									<a class="button small secondary" href={ "/authors/" + url.PathEscape(author.Name) + "/edit" }>Edit</a>
-									if len(author.Books) == 0 {
-										<form method="post" action={ "/authors/" + url.PathEscape(author.Name) + "/delete" }>
-											<button class="button small danger" type="submit">Delete</button>
-										</form>
-									}
-								</td>
+								<a class="button small secondary" href={ "/authors/" + url.PathEscape(author.Name) + "/edit" }>Edit</a>
+							</td>
 						</tr>
 					}
 				</tbody>
@@ -82,55 +77,6 @@ templ AuthorsContent(authors []AuthorCard, userName string, query string, alert 
 		}
 		if userName != "" {
 			<p class="welcome-text">Signed in as { userName }.</p>
-		}
-	</main>
-}
-
-templ AuthorFormPage(form AuthorForm, title string) {
-	@layout.Base(title, AuthorFormContent(form, title))
-}
-
-type AuthorForm struct {
-	Name     string
-	Bio      string
-	UserName string
-}
-
-templ AuthorFormContent(form AuthorForm, title string) {
-	<main class="container">
-		@partials.MainNav("authors")
-		<header class="topbar">
-			<div>
-				<h1>{ title }</h1>
-			</div>
-			<a class="button secondary" href="/authors">Back to authors</a>
-		</header>
-
-		<form class="book-form" method="post" action="/authors">
-			<div class="field-group">
-				<div class="field">
-					<label for="name">Name</label>
-					<input id="name" name="name" type="text" value={ form.Name } required />
-				</div>
-			</div>
-			<div class="field field-block">
-				<label for="bio">Bio</label>
-				<div class="bio-presets">
-					<button type="button" class="button small secondary" onclick="document.getElementById('bio').value='An author whose work blends sharp observation with unforgettable atmosphere and a voice readers return to.'">Classic storyteller</button>
-					<button type="button" class="button small secondary" onclick="document.getElementById('bio').value='A thoughtful writer exploring memory, identity, and the hidden details that shape everyday life.'">Thoughtful observer</button>
-					<button type="button" class="button small secondary" onclick="document.getElementById('bio').value='A contemporary author known for precise prose, strong characters, and emotionally layered narratives.'">Contemporary voice</button>
-					<button type="button" class="button small secondary" onclick="document.getElementById('bio').value='An award-winning writer whose books connect emotion, place, and social insight in equal measure.'">Award-winning author</button>
-					<button type="button" class="button small secondary" onclick="document.getElementById('bio').value='A literary creator with a talent for transforming everyday moments into compelling, memorable reading.'">Literary creator</button>
-				</div>
-				<textarea id="bio" name="bio" rows="6">{ form.Bio }</textarea>
-			</div>
-			<div class="form-actions left">
-				<a class="button secondary" href="/authors">Cancel</a>
-				<button class="button primary" type="submit">Create author</button>
-			</div>
-		</form>
-		if form.UserName != "" {
-			<p class="welcome-text">Signed in as { form.UserName }.</p>
 		}
 	</main>
 }

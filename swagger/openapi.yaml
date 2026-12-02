@@ -1,0 +1,666 @@
+openapi: 3.0.3
+info:
+  title: Libratrack API
+  version: 1.0.0
+  description: |
+    Library catalog API of the server started with `go run ./cmd/api` (PostgreSQL).
+
+    * Every response except `204` is JSON. Errors use one envelope:
+      `{"error": {"code": "not_found", "message": "book not found"}}`.
+    * Path ids are integers from 0 to 4294967295; anything else is `400 invalid_id`.
+    * Catalog writes (books, categories, authors, copies) are public by default.
+      With `REQUIRE_AUTH_FOR_WRITES=true` they need a librarian or admin token.
+    * `app.NewRouter()` (in-memory, used by the course autotests) serves the course
+      contract of `/api/v1/books` instead: plain `author` and `category` strings and
+      the `?category=` filter. See the `FlatBook` schema and the README.
+servers:
+  - url: /
+tags:
+  - name: system
+  - name: books
+  - name: categories
+  - name: authors
+  - name: copies
+  - name: auth
+  - name: loans
+  - name: users
+
+paths:
+  /health:
+    get:
+      tags: [system]
+      summary: Liveness check
+      responses:
+        "200":
+          description: The service is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+
+  /api/v1/books:
+    get:
+      tags: [books]
+      summary: List books ordered by id
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+        - name: category_id
+          in: query
+          description: Only books of this category.
+          schema: { type: integer, minimum: 1 }
+        - name: category
+          in: query
+          description: Only books whose category name matches exactly (case-sensitive).
+          schema: { type: string }
+      responses:
+        "200":
+          description: A page of books; a page beyond the data is `[]`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Book" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    post:
+      tags: [books]
+      summary: Create a book
+      security: [{}, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BookWrite" }
+      responses:
+        "201":
+          description: The created book with its category and authors.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Book" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+  /api/v1/books/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [books]
+      summary: Get a book
+      responses:
+        "200":
+          description: The book.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Book" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [books]
+      summary: Replace a book
+      description: Full replacement. Omitted optional fields become null; authors are replaced.
+      security: [{}, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BookWrite" }
+      responses:
+        "200":
+          description: The stored book.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Book" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+    delete:
+      tags: [books]
+      summary: Delete a book with its copies and author links
+      security: [{}, { bearerAuth: [] }]
+      responses:
+        "204": { description: Deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/books/{id}/copies:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [copies]
+      summary: List the copies of a book
+      responses:
+        "200":
+          description: Copies ordered by id.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Copy" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [copies]
+      summary: Add a copy of a book
+      security: [{}, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CopyCreate" }
+      responses:
+        "201":
+          description: The created copy.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Copy" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+  /api/v1/books/{id}/availability:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [copies]
+      summary: Count total and available copies
+      description: A copy is available when its status is `available` and it is not on loan.
+      responses:
+        "200":
+          description: Copy counts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Availability" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/categories:
+    get:
+      tags: [categories]
+      summary: List categories
+      responses:
+        "200":
+          description: Categories ordered by id.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Category" }
+    post:
+      tags: [categories]
+      summary: Create a category
+      description: Names are unique ignoring case.
+      security: [{}, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, example: Programming }
+      responses:
+        "201":
+          description: The created category.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Category" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+  /api/v1/categories/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [categories]
+      summary: Get a category
+      responses:
+        "200":
+          description: The category.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Category" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/authors:
+    get:
+      tags: [authors]
+      summary: List authors
+      responses:
+        "200":
+          description: Authors ordered by id.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Author" }
+    post:
+      tags: [authors]
+      summary: Create an author
+      security: [{}, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [full_name]
+              properties:
+                full_name: { type: string, example: Alan Donovan }
+                bio: { type: string, nullable: true }
+      responses:
+        "201":
+          description: The created author.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Author" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+  /api/v1/authors/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [authors]
+      summary: Get an author
+      responses:
+        "200":
+          description: The author.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Author" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/auth/register:
+    post:
+      tags: [auth]
+      summary: Register a reader account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Credentials" }
+      responses:
+        "201":
+          description: The new account (role `reader`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "422":
+          description: Invalid email or password (`validation_error`), or the email is taken (`duplicate_email`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Get a JWT (valid for 24 hours)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Credentials" }
+      responses:
+        "200":
+          description: A bearer token and the account.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  user: { $ref: "#/components/schemas/User" }
+        "401":
+          description: The same response for an unknown email and a wrong password.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/v1/me/loans:
+    get:
+      tags: [loans]
+      summary: Loans of the signed-in user
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The loans, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id: { type: integer }
+                  loans:
+                    type: array
+                    items: { $ref: "#/components/schemas/Loan" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/loans:
+    post:
+      tags: [loans]
+      summary: Lend a copy to a user (librarian or admin)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoanCreate" }
+      responses:
+        "201":
+          description: The loan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Loan" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: The copy is not `available` or is already on loan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+  /api/v1/loans/{id}/return:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [loans]
+      summary: Return a loaned copy (librarian or admin)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The closed loan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Loan" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The loan was already returned.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/v1/users:
+    get:
+      tags: [users]
+      summary: List accounts (admin)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Accounts ordered by id.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/users/{id}/role:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      tags: [users]
+      summary: Change the role of an account (admin)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [reader, librarian, admin] }
+      responses:
+        "200":
+          description: The updated account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 0, maximum: 4294967295 }
+    Page:
+      name: page
+      in: query
+      description: Page number, `>= 1`. Very large values give an empty page.
+      schema: { type: integer, minimum: 1, default: 1 }
+    Limit:
+      name: limit
+      in: query
+      description: Page size, `>= 1`; values above 100 are capped at 100.
+      schema: { type: integer, minimum: 1, default: 10 }
+
+  responses:
+    BadRequest:
+      description: Invalid id (`invalid_id`), pagination (`invalid_pagination`) or filter (`validation_error`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing, invalid or expired token (`unauthorized`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: The role of the token is not allowed (`forbidden`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: The resource does not exist (`not_found`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: A unique value is already taken (`conflict`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unprocessable:
+      description: Invalid body (`validation_error`) or an unknown referenced id (`invalid_reference`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - invalid_id
+                - invalid_pagination
+                - validation_error
+                - invalid_reference
+                - duplicate_email
+                - not_found
+                - method_not_allowed
+                - conflict
+                - unauthorized
+                - forbidden
+                - internal_server_error
+            message: { type: string }
+
+    Category:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        name: { type: string, example: Programming }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    Author:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        full_name: { type: string, example: Alan Donovan }
+        bio: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    BookWrite:
+      type: object
+      required: [title, isbn, category_id, author_ids]
+      properties:
+        title: { type: string, example: The Go Programming Language }
+        isbn: { type: string, example: "9780134190440" }
+        category_id: { type: integer, minimum: 1, example: 1 }
+        author_ids:
+          type: array
+          minItems: 1
+          items: { type: integer, minimum: 1 }
+          example: [1, 2]
+        published_year: { type: integer, nullable: true, example: 2015 }
+        description: { type: string, nullable: true }
+        status:
+          type: string
+          enum: [available, checked_out, archived]
+          default: available
+        price: { type: number, nullable: true, minimum: 0, maximum: 99999999.99, example: 39.99 }
+
+    Book:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        title: { type: string }
+        isbn: { type: string }
+        category_id: { type: integer }
+        category:
+          type: object
+          properties:
+            id: { type: integer }
+            name: { type: string }
+        authors:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer }
+              full_name: { type: string }
+        published_year: { type: integer, nullable: true }
+        description: { type: string, nullable: true }
+        status: { type: string, enum: [available, checked_out, archived] }
+        price: { type: number, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    FlatBook:
+      description: Course contract of `/api/v1/books` served by `app.NewRouter()` (in-memory).
+      type: object
+      required: [title, isbn, author, category]
+      properties:
+        id: { type: integer, readOnly: true }
+        title: { type: string }
+        isbn: { type: string }
+        author: { type: string }
+        category: { type: string, description: "Filter field: `?category=` (exact match)." }
+        published_year: { type: integer, nullable: true }
+        description: { type: string, nullable: true }
+        created_at: { type: string, format: date-time, readOnly: true }
+        updated_at: { type: string, format: date-time, readOnly: true }
+
+    CopyCreate:
+      type: object
+      required: [inventory_no]
+      properties:
+        inventory_no: { type: string, example: INV-100 }
+        status:
+          type: string
+          enum: [available, lost, damaged]
+          default: available
+
+    Copy:
+      type: object
+      properties:
+        id: { type: integer }
+        book_id: { type: integer }
+        inventory_no: { type: string }
+        status: { type: string, enum: [available, lost, damaged] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    Availability:
+      type: object
+      properties:
+        book_id: { type: integer }
+        total_copies: { type: integer }
+        available_copies: { type: integer }
+
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, example: reader@example.com }
+        password: { type: string, format: password, minLength: 8, maxLength: 72 }
+
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        email: { type: string, format: email }
+        role: { type: string, enum: [reader, librarian, admin] }
+
+    LoanCreate:
+      type: object
+      required: [copy_id, user_id]
+      properties:
+        copy_id: { type: integer, minimum: 1 }
+        user_id: { type: integer, minimum: 1 }
+        due_days: { type: integer, minimum: 1, maximum: 90, default: 14 }
+
+    Loan:
+      type: object
+      properties:
+        id: { type: integer }
+        copy_id: { type: integer }
+        user_id: { type: integer }
+        loaned_at: { type: string, format: date-time }
+        due_at: { type: string, format: date-time }
+        returned_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }

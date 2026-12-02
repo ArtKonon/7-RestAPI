@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,7 +50,7 @@ func TestLoginPageSavesProfileAndFeedback(t *testing.T) {
 	for _, c := range res.Result().Cookies() {
 		req.AddCookie(c)
 	}
-	got := readProfileCookie(req)
+	got := h.readProfile(req)
 	if got.Name != profile.Name || got.Email != profile.Email || got.Feedback != profile.Feedback {
 		t.Fatalf("profile mismatch: got %#v want %#v", got, profile)
 	}
@@ -58,7 +59,7 @@ func TestLoginPageSavesProfileAndFeedback(t *testing.T) {
 func TestAuthorsPageUsesStoredBioAndSearch(t *testing.T) {
 	repo := repository.NewInMemoryBookRepository()
 	bio := "This is the actual author bio from the database."
-	repo.Create(model.Book{
+	mustCreate(t, repo, model.Book{
 		Title:    "The Hound of the Baskervilles",
 		ISBN:     "978-1-2345-6789-0",
 		Category: model.Category{Name: "Classics"},
@@ -97,7 +98,7 @@ func TestSaveProfileRendersSummaryImmediately(t *testing.T) {
 		t.Fatalf("expected status 200, got %d", res.Code)
 	}
 	body := res.Body.String()
-	if !strings.Contains(body, "Saved profile: Jane Doe · jane@example.com") {
+	if !strings.Contains(body, "Saved profile: Jane Doe &middot; jane@example.com") {
 		t.Fatalf("expected inline profile summary after save, got: %s", body)
 	}
 	if strings.Contains(body, "value=\"Jane Doe\"") || strings.Contains(body, "value=\"jane@example.com\"") {
@@ -114,21 +115,21 @@ func TestUpdateAuthorPropagatesToBooks(t *testing.T) {
 		Category: model.Category{Name: "Classics"},
 		Authors:  []model.Author{{FullName: "Arthur Conan Doyle", Bio: &bio}},
 	}
-	repo.Create(book)
+	mustCreate(t, repo, book)
 
 	h := NewHandler(repo)
 	res := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/authors/Arthur+Conan+Doyle", strings.NewReader("old_name=Arthur+Conan+Doyle&name=Sir+Arthur+Conan+Doyle&bio=Updated+bio."))
+	req := httptest.NewRequest(http.MethodPost, "/authors/Arthur%20Conan%20Doyle", strings.NewReader("old_name=Arthur+Conan+Doyle&name=Sir+Arthur+Conan+Doyle&bio=Updated+bio."))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.URL.RawPath = "/authors/Arthur+Conan+Doyle"
+	req.SetPathValue("name", "Arthur Conan Doyle")
 
 	h.UpdateAuthor(res, req)
 	if res.Code != http.StatusSeeOther {
 		t.Fatalf("expected redirect 303, got %d", res.Code)
 	}
-	updated, ok := repo.GetByID(1)
-	if !ok {
-		t.Fatal("expected book to exist")
+	updated, err := repo.GetByID(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("expected book to exist: %v", err)
 	}
 	if len(updated.Authors) != 1 || updated.Authors[0].FullName != "Sir Arthur Conan Doyle" {
 		t.Fatalf("expected author name updated in book, got %#v", updated.Authors)
@@ -146,15 +147,11 @@ func TestAuthorsPageDoesNotExposeCreateActionsOrPublishedWarning(t *testing.T) {
 		Category: model.Category{Name: "Classics"},
 		Authors:  []model.Author{{FullName: "Arthur Conan Doyle", Bio: stringPtr("A classic author.")}},
 	}
-	repo.Create(book)
+	mustCreate(t, repo, book)
 
 	h := NewHandler(repo)
 	res := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/authors", nil)
-	res = httptest.NewRecorder()
-	if err := req.ParseForm(); err != nil {
-		t.Fatal(err)
-	}
 
 	h.AuthorsPage(res, req)
 	body := res.Body.String()
@@ -171,4 +168,16 @@ func TestAuthorsPageDoesNotExposeCreateActionsOrPublishedWarning(t *testing.T) {
 
 func stringPtr(s string) *string {
 	return &s
+}
+
+func TestUpdateUnknownAuthorReturns404(t *testing.T) {
+	h := NewHandler(repository.NewInMemoryBookRepository())
+	res := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/authors/Nobody", strings.NewReader("old_name=Nobody&name=Somebody"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	h.UpdateAuthor(res, req)
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for an unknown author, got %d", res.Code)
+	}
 }

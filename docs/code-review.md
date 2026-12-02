@@ -1,0 +1,266 @@
+# Оценка проекта LibraTrack (7-RestAPI) и рекомендации
+
+_Дата анализа: 2026-12-01, коммит `f7fd4cb`._
+
+## Контекст
+
+Нужно было проанализировать весь проект, оценить его и предложить, что добавить, что убрать и что оставить как есть. Документ составлен в режиме «только отчёт»: код при анализе не менялся.
+Учтены принятые решения: защита записи через **флаг в конфиге**, а Status/Price должны жить в **собственных колонках БД**.
+
+Что проверено:
+- прочитаны все `.go`, `.templ`, `.sql` и CI-файлы;
+- `go test -race ./...`: зелёный, 48 top-level PASS;
+- `gofmt -l .` и `go vet ./...`: замечаний нет;
+- `go mod tidy -diff` и grep-проверки из `.github/workflows/theme8-check.yml` прогнаны вручную.
+
+---
+
+## Общая оценка: ~6.5 / 10
+
+Фундамент у проекта хороший: middleware, auth, миграции и in-memory репозиторий сделаны грамотно. Но на нём видны слои нескольких заданий (темы 7, 8, 9 и full-stack):
+- на одном пути `/api/v1/books` живут два разных контракта;
+- в модели и веб-слое есть хаки, чтобы совместить оба контракта;
+- `app.go` на 600 строк обходит слои handler/repository;
+- много мёртвого кода и дублей;
+- есть несколько настоящих багов, в том числе в скрытых тестах и в безопасности.
+
+| Область | Оценка | Коротко |
+|---|---|---|
+| API по контракту (in-memory, тема 7) | 7/10 | видимые тесты зелёные, но 2–3 бага ударят по скрытым |
+| Архитектура и слои | 4/10 | логика БД в замыканиях `app.go`, репозитории глотают ошибки |
+| БД и миграции | 7/10 | FK/CHECK/UNIQUE на месте, мелкие недочёты |
+| Безопасность | 5/10 | SQL-инъекция, открытая запись, timing-атака, документы утверждают то, чего нет |
+| Веб-UI (templ + htmx) | 5/10 | в памяти работает, при работе с БД портит данные |
+| Тесты | 6/10 | их много, но часть — пустые smoke-заглушки |
+| Репозиторий и документация | 3/10 | бинарник в git, шаблонный README, Swagger-заглушка |
+
+Прикидка по рубрике из README:
+- видимые тесты: ~40/40;
+- gofmt/vet: 5/5;
+- скрытые тесты: под угрозой, есть минимум 2 известных бага;
+- качество: ~7–9/15, мешают README, Swagger и `app.go`.
+
+---
+
+## 1. Критичные баги (P0)
+
+1. **Паника на огромной странице.** Файлы: [book_handler.go:98](../internal/handler/book_handler.go#L98) и [app.go:355](../internal/app/app.go#L355).
+   - При `page=9223372036854775807` выражение `(page-1)*limit` переполняется в `-20`, затем `books[-20:-10]` вызывает панику и ответ 500. README прямо требует, чтобы такого не было, так что это почти наверняка скрытый тест.
+   - Исправление: до умножения проверить `if page-1 >= (len(books)+limit-1)/limit { return [] }`. В режиме с БД сначала защититься от переполнения, потом передать `Offset/Limit` в SQL.
+2. **Фильтр не чувствителен к регистру.** Файл: [book_handler.go:88-91](../internal/handler/book_handler.go#L88-L91).
+   - Сейчас используются `strings.EqualFold` и `TrimSpace`, а контракт требует точного совпадения с учётом регистра. `?category=Programming` найдёт `programming`.
+   - Исправление: `f := c.Query("category"); if f != "" && book.Category.Name == f`.
+3. **Неизвестный маршрут отвечает `text/plain`.** Gin по умолчанию отдаёт «404 page not found», а контракт требует JSON во всех ответах, кроме 204.
+   - Исправление: добавить `router.NoRoute` и `router.NoMethod`, которые возвращают JSON-конверт с кодом `not_found`.
+4. **SQL-инъекция.** Файл: [auth_handler.go:161-163](../internal/handler/auth_handler.go#L161-L163).
+   - Вызов `db.First(&user, c.Param("id"))`: GORM трактует нечисловую строку как сырое SQL-условие. Это описано в разделе Security документации GORM. Запрос `PUT /api/v1/users/1=1/role` выполнит `WHERE 1=1`.
+   - Эндпоинт доступен только admin, но инъекция настоящая.
+   - Исправление: `parsePathID`, при ошибке 400 `invalid_id`.
+5. **Веб-UI портит данные в режиме с БД.**
+   - [render.go:202-214](../internal/handler/web/render.go#L202-L214) генерирует ISBN из названия (`BOOK-1984`) и упаковывает `status|price` в `description`.
+   - [book_repository.go:74-82](../internal/repository/book_repository.go#L74-L82) перезаписывает этими значениями настоящие ISBN и описание. Одно редактирование «1984» в UI уничтожает ISBN `9780451524935` и описание.
+   - Две книги с одинаковым названием дают одинаковый ISBN. Срабатывает unique-ограничение, `Create` молча глотает ошибку, а UI показывает редирект, как будто всё сохранилось.
+   - Исправление (принятое решение): миграция `000004` добавляет `books.status VARCHAR(32) NOT NULL DEFAULT 'available' CHECK (status IN ('available','checked_out','archived'))` и `books.price NUMERIC(10,2) NULL CHECK (price >= 0)`. В `model.Book` появляются поля `Status` и `Price`, в форме — отдельное поле ISBN. `normalizeISBN` и `parseStoredMetadata` удаляются.
+6. **Стирается bio автора.** Файл: [book_repository.go:157-162](../internal/repository/book_repository.go#L157-L162).
+   - Если у входящего автора нет bio (веб-форма его никогда не шлёт), то у существующего автора bio обнуляется. Создание книги «George Orwell» через UI стирает его сидовую биографию.
+   - Исправление: обновлять bio, только если `incomingBio != nil`.
+7. **Гонка данных.** Файл: [authors.go:93-100](../internal/handler/web/authors.go#L93-L100).
+   - `book.Authors[i] = author` пишет в срез, который делит массив с копией внутри in-memory репозитория. Запись идёт вне мьютекса, параллельно с JSON-кодированием в GET. README явно предупреждает именно об этой ошибке.
+   - Исправление: глубоко копировать книгу (`Authors` и указатели `*int`/`*string`) в `InMemoryBookRepository` на входе и выходе.
+8. **Три проверки `theme8-check.yml` сейчас провалятся:**
+   - Non-ASCII: символ `·` в [login_templ.go:124](../web/templates/pages/login_templ.go#L124) (источник — `login.templ`) и в [start_login_test.go:100](../internal/handler/web/start_login_test.go#L100). Нужно заменить на `-` или `&middot;`.
+   - `AutoMigrate` в [book_repository_gorm_test.go:17](../internal/repository/book_repository_gorm_test.go#L17). Схему нужно создавать через `RunMigrations` на `TEST_DATABASE_URL`.
+   - `go mod tidy`: `gorm.io/driver/sqlite` импортируется напрямую, но помечен `// indirect`. После перехода на Postgres-тесты sqlite можно убрать совсем, заодно уйдёт зависимость от CGO.
+9. **Ложные утверждения в [security_audit.md](../security_audit.md).** Пункт 2 «Fixed Now» говорит, что create/update книг защищены. На деле маршруты в [app.go:254-463](../internal/app/app.go#L254-L463) открыты, а `createBookRestrictedHandler` и `updateBookRestrictedHandler` нигде не подключены. На защите это всплывёт.
+
+## 2. Безопасность (P1)
+
+- **Флаг для защиты записи (принятое решение).**
+  - В конфиг добавляется `REQUIRE_AUTH_FOR_WRITES` (bool, по умолчанию `false`).
+  - Все POST/PUT/DELETE для books, categories, authors и copies регистрируются в группе. Если флаг включён, группа получает `AuthMiddleware()` и `RequireRole("librarian","admin")`.
+  - Theme8 smoke-тест этот флаг не выставляет и останется зелёным. Документы должны честно описывать такое поведение.
+  - Веб-формы (`POST/DELETE /books`) при включённом флаге тоже нужно закрыть.
+- **Timing-перебор пользователей.** Файл: [auth_handler.go:89-102](../internal/handler/auth_handler.go#L89-L102). Для неизвестного email ответ приходит сразу, для известного bcrypt занимает около 80 мс. Исправление: при отсутствии пользователя сравнивать с заранее посчитанным фиктивным хэшем.
+- **Регистрация.**
+  - `TrimSpace(password)` молча меняет пароль пользователя.
+  - Нет ограничений длины. Пароль длиннее 72 байт даёт `bcrypt.ErrPasswordTooLong` и ответ 500. Нужна проверка 8..72 байт и `net/mail.ParseAddress` для email.
+- **Гонки «проверил, потом вставил».** Касается email, имени категории, ISBN и inventory_no: при двух параллельных запросах второй получает 500. Исправление: включить `gorm.Config{TranslateError: true}`, ловить `errors.Is(err, gorm.ErrDuplicatedKey)` и отвечать 409, а предварительный SELECT убрать.
+- **JWT.**
+  - Добавить `jwt.WithValidMethods([]string{"HS256"})` и `jwt.WithExpirationRequired()`.
+  - Секрет читать один раз из конфига.
+  - Если `JWT_SECRET` пуст, `main` должен падать (`log.Fatal`), а не только писать в лог ([main.go:21](../cmd/api/main.go#L21)).
+- **Нет способа создать первого admin**, потому что регистрация всегда выдаёт роль reader. Нужен bootstrap из `ADMIN_EMAIL`/`ADMIN_PASSWORD` при старте.
+- **HTTP-сервер без таймаутов.** [main.go:33](../cmd/api/main.go#L33) уязвим к slowloris (gosec G114). Нужен `http.Server{ReadHeaderTimeout: 5s, ...}` и graceful shutdown через `signal.NotifyContext` + `srv.Shutdown`.
+- **Cookie профиля.**
+  - Fallback-секрет `"libratrack-local-demo-secret"` в [render.go:135-141](../internal/handler/web/render.go#L135-L141): в release-режиме нужно хотя бы предупреждение.
+  - Нужен флаг `Secure`.
+  - Страница `/login` на самом деле форма профиля, а не вход. Рядом с настоящим JWT это сбивает с толку, лучше назвать её `/profile`.
+- **htmx с unpkg без SRI** ([layout.templ:11](../web/templates/layout.templ#L11)). Добавить `integrity` или положить файл в `web/static`. `/static/js/main.js` ([layout.templ:14](../web/templates/layout.templ#L14)) не существует и даёт 404 на каждой странице.
+
+## 3. Архитектура и чистота кода (P2)
+
+**3.1 Два контракта на одном пути.**
+- `NewRouter()` в памяти отдаёт плоские строки `author`/`category` (тема 7). `NewRouterWithDB()` работает со связями `category_id`/`author_ids` (тема 8).
+- Чтобы обслужить оба контракта, `model.Book` одновременно служит GORM-сущностью и содержит кастомные `MarshalJSON`/`UnmarshalJSON` плюс `LegacyAuthor`/`LegacyCategory`.
+- Рекомендация: `model.Book` оставить чистой сущностью, а в `handler` завести явные DTO двух видов:
+  - `FlatBook{Request,Response}` для темы 7;
+  - `Book{Request,Response}` вместо `buildBookResponse` на `gin.H`.
+
+**3.2 `app.go` на 600 строк.**
+- Категории, авторы, книги, копии и availability написаны замыканиями с `*gorm.DB`.
+- При этом `author_handler.go`, `category_handler.go` и `copy_handler.go` — заглушки с `{"status":"ok"}`.
+- `AuthorRepository`, `CategoryRepository` и `CopyRepository` существуют, но не используются.
+- Логику нужно перенести в handler (HTTP) и repository (БД). Эти файлы **обязательны для theme8**: их надо заполнить, а не удалять. В `app.go` останется около 100 строк связывания.
+
+**3.3 Репозитории без ошибок.**
+- `BookRepository` возвращает `(Book, bool)`, а GORM-реализация глотает все ошибки:
+  - `Create` возвращает ID 0;
+  - `Delete` возвращает `true` даже для 0 строк;
+  - `List` возвращает `nil`.
+- `ErrNotFound` объявлен, но нигде не используется.
+- Целевой интерфейс:
+
+  ```go
+  type BookRepository interface {
+      Create(ctx context.Context, b model.Book) (model.Book, error)
+      GetByID(ctx context.Context, id int) (model.Book, error)     // ErrNotFound
+      Update(ctx context.Context, id int, b model.Book) (model.Book, error)
+      Delete(ctx context.Context, id int) error
+      List(ctx context.Context, f ListFilter) ([]model.Book, error) // фильтр + offset/limit внутри
+  }
+  ```
+
+- Плюс `ErrConflict` и одна функция, которая переводит ошибки в HTTP-ответы.
+- Передавать `c.Request.Context()`, а не `context.Background()`.
+- Убрать защитные проверки `if r.db == nil`: они нужны только smoke-тестам.
+- Привести типы id к одному: модели используют `int`, а репозитории принимают `uint`.
+
+**3.4 Дубли.**
+- Ответ с ошибкой собирается по-разному: `writeError`, `writeAPIError`, неиспользуемый `respondError` и ещё около 20 inline-вызовов `gin.H{"error":...}` в auth и middleware. Нужен один хелпер в [handler/errors.go](../internal/handler/errors.go): файл обязателен, поэтому хелпер логично положить туда. Коды стоит вынести в константы.
+- Создание и обновление книги написано 4 раза: [app.go:257-316](../internal/app/app.go#L257-L316), [app.go:387-450](../internal/app/app.go#L387-L450) и две мёртвые копии в [auth_routes.go:64-194](../internal/app/auth_routes.go#L64-L194).
+- Разбор пагинации написан дважды. Нужен один `ParsePagination` с безопасным от переполнения offset.
+- `parseID` (uint32, допускает 0) и `parsePathID` (Atoi, только >0) имеют разную семантику без явной причины.
+
+**3.5 Удалить мёртвый код:**
+- `createBookRestrictedHandler` и `updateBookRestrictedHandler`, 130 строк;
+- `respondError`;
+- `repository.Migrate()`, который ничего не делает;
+- `UpdateProfileRequest`, нигде не используется, хотя документы на него ссылаются;
+- `web.CreateBookPage` и `web.SearchBooks`, на них нет маршрутов;
+- пустой код `if b.CategoryID == 0 { b.CategoryID = 0 }` в [book.go:103-105](../internal/model/book.go#L103-L105);
+- недостижимую ветку `case` в [render.go:266](../internal/handler/web/render.go#L266);
+- `.verify_swagger.go`;
+- `DeleteAuthor` в [authors.go:114-143](../internal/handler/web/authors.go#L114-L143): первый цикл всегда делает редирект, второй недостижим;
+- `CreateAuthor`: создаёт фейковую книгу «Author profile: X» с ISBN `AUTHOR-X`, а собственные тесты проекта требуют не показывать create/delete. Маршрут нужно убрать или переделать через `AuthorRepository`;
+- заглушки `/loans` и `/me/loans`: они возвращают фейковые 201 и `loan_created`, ничего не сохраняя. Лучше 501 Not Implemented или настоящая таблица loans.
+
+**3.6 Конфигурация.**
+- `os.Getenv` разбросан по 5 пакетам.
+- `NewDB` предпочитает `TEST_DATABASE_URL`, а миграции идут по `DATABASE_URL` ([db.go:13-19](../internal/repository/db.go#L13-L19)), так что приложение и миграции могут смотреть на разные БД.
+- `main` передаёт `"migrations"` литералом, поэтому `MIGRATIONS_PATH` игнорируется.
+- Решение: пакет `internal/config` с функцией `Load()` и `NewDB(dsn)`.
+
+**3.7 Мелкие места.**
+- `mountSwagger` ищет файл в 5 каталогах на диске и читает его при каждом запросе через два одинаковых хендлера. Лучше `//go:embed`, как в [web/assets.go](../web/assets.go).
+- 16 обёрток `func(c){h.X(c.Writer,c.Request)}`. Лучше `gin.WrapF`, а вместо ручного разбора пути (`parseBookIDFromRequestPath`, `parseAuthorNameFromPath`) использовать `c.Param`.
+- `renderComponent` ([render.go:154-165](../internal/handler/web/render.go#L154-L165)) пишет заголовок до рендера, а `http.Error` после ошибки — это superfluous WriteHeader. Нужно рендерить в `bytes.Buffer`.
+- Из-за `json:"books"` у `Author` и `Category` в ответе появляется `"books": null`.
+- GORM-теги `OnDelete:CASCADE` у `Author.Books` противоречат миграции, где стоит RESTRICT.
+
+## 4. Производительность (P3)
+
+1. Список книг в режиме с БД загружает **всю** таблицу с Preload и режет её в Go ([app.go:343-370](../internal/app/app.go#L343-L370)). Лучше `Order("id").Limit().Offset()` в SQL: число SELECT останется постоянным, и проверка N+1 из theme8 пройдёт.
+2. `author_ids` проверяются одним запросом на каждого автора ([app.go:279-287](../internal/app/app.go#L279-L287)). Лучше дедупликация и один `Where("id IN ?", ids).Find(&authors)` со сравнением длины.
+3. Создание книги делает `Create` (связи уже вставлены), затем `Association.Replace`, затем перечитывание — это лишние запросы, и всё без транзакции. Лучше `db.Transaction`, `Omit("Category")` и одно перечитывание.
+4. Предварительные SELECT на уникальность заменяются `TranslateError`: минус один запрос на каждую запись.
+5. `LOWER(email)` и `LOWER(name)` в WHERE не попадают в UNIQUE-индекс. Email и так приводится к нижнему регистру при регистрации, значит можно искать `email = ?`. Для категорий нужен уникальный индекс `LOWER(name)`.
+6. Индекс `idx_book_authors_book_id` лишний: его покрывает PK `(book_id, author_id)`.
+7. Availability делает 2 COUNT. Достаточно одного: `count(*), count(*) FILTER (WHERE status='available')`.
+8. Веб-страница авторов при работе с БД строит карточки из всех книг. Лучше `AuthorRepository` с `Preload("Books")`.
+9. GORM: `SkipDefaultTransaction: true`, `PrepareStmt: true`, `SetConnMaxLifetime`/`SetConnMaxIdleTime`. Уровень логгера **Info оставить**: theme8 считает SELECT по логу.
+10. In-memory `List` сортирует все id на каждый запрос. Раз id монотонные, можно хранить упорядоченный `[]int`, а фильтр и пагинацию делать внутри репозитория. Приоритет низкий.
+
+## 5. Миграции
+
+- Уже применённые миграции не редактировать, все изменения вносить новой `000004`:
+  - `status` и `price`;
+  - триггер `updated_at` для `books`: сейчас он есть у всех таблиц, кроме books;
+  - удаление лишнего индекса;
+  - `UNIQUE (LOWER(name))` для категорий;
+  - `password_hash SET NOT NULL`.
+- `000001.down` не удаляет функцию `set_updated_at()`.
+- `000002.down` делает `DELETE FROM` по всем таблицам, включая пользователей и книги, созданные вручную. Удалять нужно только сидовые строки (по ISBN и именам).
+
+## 6. Тесты
+
+- Пустые smoke-тесты стоит заменить настоящими:
+  - [book_handler_smoke_test.go](../internal/handler/book_handler_smoke_test.go) проверяет только `!= nil`;
+  - [copy_repository_test.go](../internal/repository/copy_repository_test.go) проверяет поведение с nil DB;
+  - [book_smoke_test.go](../internal/model/book_smoke_test.go) тестирует Legacy-хак.
+- Добавить:
+  - интеграционные тесты репозиториев на Postgres (`TEST_DATABASE_URL` + `RunMigrations`); theme8 эту переменную выставляет;
+  - свои регрессионные тесты на граничные случаи скрытых тестов: огромный `page`, регистр фильтра, JSON на неизвестный маршрут, мусор после JSON-тела;
+  - `AuthMiddleware`: нет заголовка, чужая схема, плохая подпись, истёкший токен, `alg=none`;
+  - Register/Login: дубликат email, одинаковый ответ для неизвестного email и неверного пароля;
+  - `UpdateUserRole` с некорректным id даёт 400;
+  - веб в режиме с БД: обновление сохраняет ISBN и описание.
+- **Нельзя менять:** `internal/app/stage*_test.go`, `helpers_test.go`, `variants_test.go`, `scripts/`, `.github/workflows/ci.yml` (контроль по checksum).
+
+## 7. Репозиторий, документация, DevOps
+
+- В git лежит `bin/api`, 38 MB Mach-O. Нужно `git rm --cached bin/api` и добавить `/bin/` в `.gitignore`. `.git` уже весит около 20 MB.
+- `.DS_Store` под контролем версий: удалить из git и добавить в `.gitignore`.
+- **README всё ещё шаблонный.** §7 задания требует секцию «как запустить / что реализовано / какие решения», она входит в 15 баллов качества.
+- **Swagger — заглушка** со списком из 4 эндпоинтов. Нужна настоящая OpenAPI 3 спецификация (`swagger/openapi.yaml`: схемы, конверт ошибки, bearer) и Swagger UI. Theme8 проверяет только код 200 на `/swagger/index.html`.
+- В `.env.example` не хватает `JWT_SECRET`, `COOKIE_SECRET`, `MIGRATIONS_PATH`, `REQUIRE_AUTH_FOR_WRITES` и `GIN_MODE`.
+- В `docker-compose.yml` ключ `version: "3.9"` устарел, Compose v2 выдаёт предупреждение. По желанию: `Dockerfile` (multi-stage) и сервис `app`.
+- Добавить:
+  - `Makefile`: run, test, lint, templ, migrate, compose;
+  - `golangci-lint` отдельным workflow, потому что `ci.yml` менять нельзя. `unused` и `staticcheck` нашли бы весь мёртвый код, `gosec` — G114.
+- `security_*.md/txt` перенести в `docs/` и сделать правдивыми.
+- В `main` выставить `gin.SetMode(release)`: сейчас debug-вывод засоряет логи.
+- История коммитов («Full-stack 2», «PROBLEM FIX 3», «almost finished») ничего не говорит о содержании, а она входит в оценку. Дальше лучше писать сообщения, которые описывают изменение.
+- `ci.yml` закрепляет Go 1.22, а `go.mod` требует 1.26. Сейчас это работает через автозагрузку toolchain; директиву `go` дальше не поднимать.
+
+## 8. Что менять не нужно
+
+- Middleware:
+  - `Recovery`: клиент получает общий 500, детали уходят только в лог;
+  - `CORS`: OPTIONS отвечает 204, заголовок стоит на каждом ответе;
+  - `Logger`: тела запросов не логируются.
+- In-memory репозиторий:
+  - `RWMutex`, id не переиспользуются, порядок по отсортированным id, время в UTC;
+  - новое хранилище на каждый `NewRouter()`, без глобального состояния.
+- `parseID` через `ParseUint(s,10,32)` точно соответствует контракту: отклоняет `-1`, `1.5`, `+1` и переполнение, а `0` даёт 404.
+- `PUT`: порядок проверок 400 → 422 → 404, `created_at` сохраняется.
+- Валидация типов через типизированный unmarshal: неверные типы сразу дают 422.
+- Auth:
+  - bcrypt, HS256 с проверкой алгоритма, одинаковый 401 при логине;
+  - `PasswordHash json:"-"`, DTO для Register/Login;
+  - вариадический `RequireRole`, `AuthMiddleware` стоит перед `RequireRole`.
+- Миграции: FK с правилами ON DELETE, CHECK, UNIQUE, идемпотентный сид (`ON CONFLICT DO NOTHING`), пары up/down.
+- N+1 решён через `Preload`.
+- templ: автоэкранирование (нет `templ.Raw`), частичный рендер для `HX-Request`, `embed.FS` для статики, HMAC-cookie с `hmac.Equal`.
+- Структура каталогов `cmd/` + `internal/{app,auth,handler,middleware,model,repository}` + `web/` выбрана правильно. Проблема только в том, что `app.go` её обходит.
+
+## 9. Порядок работ (если решите исправлять)
+
+| Приоритет | Что | Зачем |
+|---|---|---|
+| P0 | §1.1–1.3 (пагинация, регистр фильтра, NoRoute JSON) | скрытые тесты, 20 баллов |
+| P0 | §1.8 (non-ASCII, AutoMigrate, tidy) | зелёный theme8 |
+| P0 | §1.4–1.7 (SQL-инъекция, порча данных, гонка) | корректность и безопасность |
+| P1 | README, настоящий Swagger, честные security-документы и флаг | 15 баллов качества и защита |
+| P1 | `bin/api` и `.DS_Store` из git, удаление мёртвого кода | гигиена |
+| P2 | разнести `app.go` по handler/repository с ошибками, DTO, config | слои, оценка качества |
+| P3 | SQL-пагинация, `IN`-запрос, `TranslateError`, индексы, таймауты сервера, линтер | производительность и надёжность |
+
+
+## Как проверить выводы отчёта (команды только на чтение)
+
+- `go test -race -count=1 ./...`: зелёный, 48 PASS.
+- `go mod tidy -diff`: показывает перенос `gorm.io/driver/sqlite` в прямые зависимости.
+- `grep -rnP '[^\x00-\x7F]' --include='*.go' .`: 2 файла с `·`.
+- `grep -rn AutoMigrate --include='*.go' .`: 1 вхождение в тесте.
+- Пагинация: `docker compose up -d` и `go run ./cmd/api`, затем `curl -i 'localhost:8080/api/v1/books?page=9223372036854775807'` даёт 500.
+- Неизвестный маршрут: `curl -i localhost:8080/api/v1/nope` показывает `Content-Type: text/plain`.

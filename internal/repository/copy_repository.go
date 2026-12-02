@@ -3,66 +3,78 @@ package repository
 import (
 	"context"
 
-	"libratrack/internal/model"
-
 	"gorm.io/gorm"
+
+	"libratrack/internal/model"
 )
 
+// Availability counts the copies of one book.
+type Availability struct {
+	BookID int
+	Total  int64
+	// Available counts copies in the "available" status that are not on loan.
+	Available int64
+}
+
+// CopyRepository stores the physical copies of books.
 type CopyRepository interface {
-	Create(ctx context.Context, copy *model.Copy) error
-	List(ctx context.Context) ([]model.Copy, error)
-	FindByID(ctx context.Context, id uint) (*model.Copy, error)
-	Update(ctx context.Context, copy *model.Copy) error
-	Delete(ctx context.Context, id uint) error
+	// Create inserts copy. An unknown book gives ErrInvalidReference and a duplicate
+	// inventory number gives ErrConflict.
+	Create(ctx context.Context, item *model.Copy) error
+	// ListByBook returns the copies of a book ordered by id, or ErrNotFound for an
+	// unknown book.
+	ListByBook(ctx context.Context, bookID int) ([]model.Copy, error)
+	// Availability counts the copies of a book in one query, or returns ErrNotFound.
+	Availability(ctx context.Context, bookID int) (Availability, error)
 }
 
 type gormCopyRepository struct {
 	db *gorm.DB
 }
 
-func NewCopyRepositoryWithDB(db *gorm.DB) CopyRepository {
+// NewCopyRepository returns the PostgreSQL implementation of CopyRepository.
+func NewCopyRepository(db *gorm.DB) CopyRepository {
 	return &gormCopyRepository{db: db}
 }
 
-func (r *gormCopyRepository) Create(ctx context.Context, copy *model.Copy) error {
-	if r.db == nil {
-		return nil
-	}
-	return r.db.WithContext(ctx).Create(copy).Error
+func (r *gormCopyRepository) Create(ctx context.Context, item *model.Copy) error {
+	return translate(r.db.WithContext(ctx).Create(item).Error)
 }
 
-func (r *gormCopyRepository) List(ctx context.Context) ([]model.Copy, error) {
-	var out []model.Copy
-	if r.db == nil {
-		return out, nil
+func (r *gormCopyRepository) ListByBook(ctx context.Context, bookID int) ([]model.Copy, error) {
+	db := r.db.WithContext(ctx)
+	var exists bool
+	if err := db.Raw("SELECT EXISTS (SELECT 1 FROM books WHERE id = ?)", bookID).Scan(&exists).Error; err != nil {
+		return nil, translate(err)
 	}
-	if err := r.db.WithContext(ctx).Order("id").Find(&out).Error; err != nil {
-		return nil, err
+	if !exists {
+		return nil, ErrNotFound
+	}
+	out := make([]model.Copy, 0)
+	if err := db.Where("book_id = ?", bookID).Order("id").Find(&out).Error; err != nil {
+		return nil, translate(err)
 	}
 	return out, nil
 }
 
-func (r *gormCopyRepository) FindByID(ctx context.Context, id uint) (*model.Copy, error) {
-	var copy model.Copy
-	if r.db == nil {
-		return nil, gorm.ErrRecordNotFound
+func (r *gormCopyRepository) Availability(ctx context.Context, bookID int) (Availability, error) {
+	var row struct {
+		Total     int64
+		Available int64
 	}
-	if err := r.db.WithContext(ctx).First(&copy, id).Error; err != nil {
-		return nil, err
+	result := r.db.WithContext(ctx).Raw(`
+		SELECT COUNT(c.id) AS total,
+		       COUNT(c.id) FILTER (WHERE c.status = ? AND NOT EXISTS (
+		           SELECT 1 FROM loans l WHERE l.copy_id = c.id AND l.returned_at IS NULL)) AS available
+		FROM books b
+		LEFT JOIN copies c ON c.book_id = b.id
+		WHERE b.id = ?
+		GROUP BY b.id`, model.CopyStatusAvailable, bookID).Scan(&row)
+	if result.Error != nil {
+		return Availability{}, translate(result.Error)
 	}
-	return &copy, nil
-}
-
-func (r *gormCopyRepository) Update(ctx context.Context, copy *model.Copy) error {
-	if r.db == nil {
-		return nil
+	if result.RowsAffected == 0 {
+		return Availability{}, ErrNotFound
 	}
-	return r.db.WithContext(ctx).Save(copy).Error
-}
-
-func (r *gormCopyRepository) Delete(ctx context.Context, id uint) error {
-	if r.db == nil {
-		return nil
-	}
-	return r.db.WithContext(ctx).Delete(&model.Copy{}, id).Error
+	return Availability{BookID: bookID, Total: row.Total, Available: row.Available}, nil
 }

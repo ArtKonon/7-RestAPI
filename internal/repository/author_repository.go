@@ -3,41 +3,46 @@ package repository
 import (
 	"context"
 
-	"libratrack/internal/model"
-
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"libratrack/internal/model"
 )
 
+// AuthorRepository stores authors.
 type AuthorRepository interface {
+	// Create inserts author and fills its id.
 	Create(ctx context.Context, author *model.Author) error
 	List(ctx context.Context) ([]model.Author, error)
-	FindByID(ctx context.Context, id uint) (*model.Author, error)
+	GetByID(ctx context.Context, id int) (model.Author, error)
 }
 
 type gormAuthorRepository struct {
 	db *gorm.DB
 }
 
-func NewAuthorRepositoryWithDB(db *gorm.DB) AuthorRepository {
+// NewAuthorRepository returns the PostgreSQL implementation of AuthorRepository.
+func NewAuthorRepository(db *gorm.DB) AuthorRepository {
 	return &gormAuthorRepository{db: db}
 }
 
 func (r *gormAuthorRepository) Create(ctx context.Context, author *model.Author) error {
-	return r.db.WithContext(ctx).Create(author).Error
+	author.Bio = normalizeBio(author.Bio)
+	return translate(r.db.WithContext(ctx).Omit(clause.Associations).Create(author).Error)
 }
 
 func (r *gormAuthorRepository) List(ctx context.Context) ([]model.Author, error) {
-	var out []model.Author
+	out := make([]model.Author, 0)
 	if err := r.db.WithContext(ctx).Order("id").Find(&out).Error; err != nil {
-		return nil, err
+		return nil, translate(err)
 	}
 	return out, nil
 }
 
-func (r *gormAuthorRepository) FindByID(ctx context.Context, id uint) (*model.Author, error) {
+func (r *gormAuthorRepository) GetByID(ctx context.Context, id int) (model.Author, error) {
 	var author model.Author
 	if err := r.db.WithContext(ctx).First(&author, id).Error; err != nil {
-		return nil, err
+		return model.Author{}, translate(err)
 	}
-	return &author, nil
+	return author, nil
 }
