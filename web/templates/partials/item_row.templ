@@ -13,7 +13,8 @@ type BookItem struct {
 	Price    string
 }
 
-templ ItemRow(item BookItem) {
+// ItemRow renders one book. canEdit shows the edit and delete actions.
+templ ItemRow(item BookItem, canEdit bool) {
 	<tr id={ "book-row-" + strconv.Itoa(item.ID) }>
 		<td>{ item.Title }</td>
 		<td>{ item.ISBN }</td>
@@ -21,18 +22,20 @@ templ ItemRow(item BookItem) {
 		<td>{ item.Category }</td>
 		<td>{ StatusLabel(item.Status) }</td>
 		<td>{ item.Price }</td>
-		<td class="actions">
-			<a class="button small secondary" href={ "/books/" + strconv.Itoa(item.ID) + "/edit" }>Edit</a>
-			<button
-				type="button"
-				class="button small danger"
-				hx-delete={ "/books/" + strconv.Itoa(item.ID) }
-				hx-confirm="Are you sure you want to delete this book?"
-				hx-target="closest tr"
-				hx-swap="outerHTML"
-			>
-				Delete
-			</button>
-		</td>
+		if canEdit {
+			<td class="actions">
+				<a class="button small secondary" href={ "/books/" + strconv.Itoa(item.ID) + "/edit" }>Edit</a>
+				<button
+					type="button"
+					class="button small danger"
+					hx-delete={ "/books/" + strconv.Itoa(item.ID) }
+					hx-confirm="Are you sure you want to delete this book?"
+					hx-target="closest tr"
+					hx-swap="outerHTML"
+				>
+					Delete
+				</button>
+			</td>
+		}
 	</tr>
 }

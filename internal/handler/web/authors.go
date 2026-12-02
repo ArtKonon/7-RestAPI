@@ -17,7 +17,6 @@ const defaultAuthorBio = "This author is present in the catalog and starts a new
 // AuthorsPage handles GET /authors?q=. Authors are collected from the books, so every
 // listed author has at least one book.
 func (h *Handler) AuthorsPage(w http.ResponseWriter, r *http.Request) {
-	profile := h.readProfile(r)
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	cards, err := h.authorCards(r)
 	if err != nil {
@@ -30,12 +29,12 @@ func (h *Handler) AuthorsPage(w http.ResponseWriter, r *http.Request) {
 			filtered = append(filtered, card)
 		}
 	}
-	h.renderPage(w, r, pages.AuthorsPage(filtered, profile.Name, query), pages.AuthorsContent(filtered, profile.Name, query), http.StatusOK)
+	viewer := h.viewer(r)
+	h.renderPage(w, r, pages.AuthorsPage(filtered, viewer, query), pages.AuthorsContent(filtered, viewer, query), http.StatusOK)
 }
 
 // EditAuthorPage handles GET /authors/{name}/edit.
 func (h *Handler) EditAuthorPage(w http.ResponseWriter, r *http.Request) {
-	profile := h.readProfile(r)
 	name := strings.TrimSpace(r.PathValue("name"))
 	cards, err := h.authorCards(r)
 	if err != nil {
@@ -44,7 +43,8 @@ func (h *Handler) EditAuthorPage(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, card := range cards {
 		if card.Name == name {
-			h.renderPage(w, r, pages.AuthorEditPage(card, profile.Name), pages.AuthorEditContent(card, profile.Name), http.StatusOK)
+			viewer := h.viewer(r)
+			h.renderPage(w, r, pages.AuthorEditPage(card, viewer), pages.AuthorEditContent(card, viewer), http.StatusOK)
 			return
 		}
 	}

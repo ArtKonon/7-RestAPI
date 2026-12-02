@@ -19,13 +19,13 @@ type AuthorCard struct {
 	Books []AuthorBook
 }
 
-templ AuthorsPage(authors []AuthorCard, userName string, query string) {
-	@layout.Base("Authors", AuthorsContent(authors, userName, query))
+templ AuthorsPage(authors []AuthorCard, viewer partials.Viewer, query string) {
+	@layout.Base("Authors", AuthorsContent(authors, viewer, query))
 }
 
-templ AuthorsContent(authors []AuthorCard, userName string, query string) {
+templ AuthorsContent(authors []AuthorCard, viewer partials.Viewer, query string) {
 	<main class="container">
-		@partials.MainNav("authors")
+		@partials.MainNav("authors", viewer)
 		<header class="topbar">
 			<div>
 				<h1>Authors</h1>
@@ -50,7 +50,9 @@ templ AuthorsContent(authors []AuthorCard, userName string, query string) {
 						<th>Author</th>
 						<th>Bio</th>
 						<th>Books</th>
-						<th>Actions</th>
+						if viewer.CanEdit {
+							<th>Actions</th>
+						}
 					</tr>
 				</thead>
 				<tbody>
@@ -67,27 +69,26 @@ templ AuthorsContent(authors []AuthorCard, userName string, query string) {
 									}
 								</ul>
 							</td>
-							<td class="actions">
-								<a class="button small secondary" href={ "/authors/" + url.PathEscape(author.Name) + "/edit" }>Edit</a>
-							</td>
+							if viewer.CanEdit {
+								<td class="actions">
+									<a class="button small secondary" href={ "/authors/" + url.PathEscape(author.Name) + "/edit" }>Edit</a>
+								</td>
+							}
 						</tr>
 					}
 				</tbody>
 			</table>
 		}
-		if userName != "" {
-			<p class="welcome-text">Signed in as { userName }.</p>
-		}
 	</main>
 }
 
-templ AuthorEditPage(author AuthorCard, userName string) {
-	@layout.Base("Edit author", AuthorEditContent(author, userName))
+templ AuthorEditPage(author AuthorCard, viewer partials.Viewer) {
+	@layout.Base("Edit author", AuthorEditContent(author, viewer))
 }
 
-templ AuthorEditContent(author AuthorCard, userName string) {
+templ AuthorEditContent(author AuthorCard, viewer partials.Viewer) {
 	<main class="container">
-		@partials.MainNav("authors")
+		@partials.MainNav("authors", viewer)
 		<header class="topbar">
 			<div>
 				<h1>Edit author</h1>
@@ -119,8 +120,5 @@ templ AuthorEditContent(author AuthorCard, userName string) {
 				<button class="button primary" type="submit">Save changes</button>
 			</div>
 		</form>
-		if userName != "" {
-			<p class="welcome-text">Signed in as { userName }.</p>
-		}
 	</main>
 }

@@ -37,10 +37,14 @@ func TestBooksPageContainsMainNavigation(t *testing.T) {
 		t.Fatalf("expected status 200, got %d", res.Code)
 	}
 	body := res.Body.String()
-	for _, link := range []string{`href="/"`, `href="/authors"`, `href="/login"`} {
+	for _, link := range []string{`href="/"`, `href="/authors"`} {
 		if !strings.Contains(body, link) {
 			t.Fatalf("expected navigation link %s in books page, got: %s", link, body)
 		}
+	}
+	// The in-memory catalog has no accounts, so it offers no sign-in.
+	if strings.Contains(body, `href="/login"`) {
+		t.Fatalf("expected no sign-in link without accounts, got: %s", body)
 	}
 	if !strings.Contains(body, `src="/static/js/htmx.min.js"`) {
 		t.Fatalf("expected the page to load the bundled htmx, got: %s", body)

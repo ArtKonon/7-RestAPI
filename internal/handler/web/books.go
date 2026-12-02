@@ -18,7 +18,6 @@ const maxPrice = 99999999.99
 
 // ListBooksPage handles GET /books?q=. The search matches title, author and category.
 func (h *Handler) ListBooksPage(w http.ResponseWriter, r *http.Request) {
-	profile := h.readProfile(r)
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	books, err := h.repo.List(r.Context(), repository.BookFilter{Search: query})
 	if err != nil {
@@ -29,7 +28,8 @@ func (h *Handler) ListBooksPage(w http.ResponseWriter, r *http.Request) {
 	for _, book := range books {
 		items = append(items, toBookItem(book))
 	}
-	h.renderPage(w, r, pages.BooksPage(items, profile.Name, query), pages.BooksContent(items, profile.Name, query), http.StatusOK)
+	viewer := h.viewer(r)
+	h.renderPage(w, r, pages.BooksPage(items, viewer, query), pages.BooksContent(items, viewer, query), http.StatusOK)
 }
 
 // NewBookPage handles GET /books/new.
@@ -136,7 +136,8 @@ func (h *Handler) DeleteBook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) renderBookForm(w http.ResponseWriter, r *http.Request, form partials.BookForm, title string, status int) {
-	h.renderPage(w, r, pages.BookFormPage(form, title), pages.BookFormContent(form, title), status)
+	viewer := h.viewer(r)
+	h.renderPage(w, r, pages.BookFormPage(form, title, viewer), pages.BookFormContent(form, title, viewer), status)
 }
 
 // renderBookFormError shows a repository error next to the submitted form.

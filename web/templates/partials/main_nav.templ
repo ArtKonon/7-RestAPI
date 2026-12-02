@@ -1,13 +1,35 @@
 package partials
 
-templ MainNav(active string) {
+// Viewer describes who is looking at a page.
+type Viewer struct {
+	Email string
+	Role  string
+	// CanEdit is true when the viewer may change the catalog.
+	CanEdit bool
+	// SignInEnabled is false when the server has no user accounts (the in-memory catalog).
+	SignInEnabled bool
+}
+
+// SignedIn reports whether the viewer has a session.
+func (v Viewer) SignedIn() bool {
+	return v.Email != ""
+}
+
+templ MainNav(active string, viewer Viewer) {
 	<nav class="main-nav" aria-label="Main navigation">
 		<div class="nav-links">
 			<a href="/" class={ navClass(active, "home") }>Start</a>
 			<a href="/books" class={ navClass(active, "books") }>Books</a>
 			<a href="/authors" class={ navClass(active, "authors") }>Authors</a>
-			<a href="/login" class={ navClass(active, "login") }>Login</a>
 		</div>
+		if viewer.SignedIn() {
+			<form class="nav-user" method="post" action="/logout">
+				<span>{ viewer.Email } ({ viewer.Role })</span>
+				<button class="button small secondary" type="submit">Sign out</button>
+			</form>
+		} else if viewer.SignInEnabled {
+			<a href="/login" class={ navClass(active, "login") }>Sign in</a>
+		}
 	</nav>
 }
 

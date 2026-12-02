@@ -5,13 +5,13 @@ import (
 	"libratrack/web/templates/partials"
 )
 
-templ BookFormPage(form partials.BookForm, title string) {
-	@layout.Base(title, BookFormContent(form, title))
+templ BookFormPage(form partials.BookForm, title string, viewer partials.Viewer) {
+	@layout.Base(title, BookFormContent(form, title, viewer))
 }
 
-templ BookFormContent(form partials.BookForm, title string) {
+templ BookFormContent(form partials.BookForm, title string, viewer partials.Viewer) {
 	<main class="container">
-		@partials.MainNav("books")
+		@partials.MainNav("books", viewer)
 		<header class="topbar">
 			<div class="topbar-left">
 				<a class="button secondary" href="/books">Back to list</a>

@@ -5,19 +5,21 @@ import (
 	"libratrack/web/templates/partials"
 )
 
-templ BooksPage(items []partials.BookItem, userName string, query string) {
-	@layout.Base("Books", BooksContent(items, userName, query))
+templ BooksPage(items []partials.BookItem, viewer partials.Viewer, query string) {
+	@layout.Base("Books", BooksContent(items, viewer, query))
 }
 
-templ BooksContent(items []partials.BookItem, userName string, query string) {
+templ BooksContent(items []partials.BookItem, viewer partials.Viewer, query string) {
 	<main class="container">
-		@partials.MainNav("books")
+		@partials.MainNav("books", viewer)
 		<header class="topbar">
 			<div>
 				<h1>Books</h1>
 				<p>Overview of the catalog and quick access to create or update records.</p>
 			</div>
-			<a class="button primary" href="/books/new">Create book</a>
+			if viewer.CanEdit {
+				<a class="button primary" href="/books/new">Create book</a>
+			}
 		</header>
 
 		<div class="toolbar">
@@ -40,19 +42,18 @@ templ BooksContent(items []partials.BookItem, userName string, query string) {
 						<th>Category</th>
 						<th>Status</th>
 						<th>Price</th>
-						<th>Actions</th>
+						if viewer.CanEdit {
+							<th>Actions</th>
+						}
 					</tr>
 				</thead>
 				<tbody>
 					for _, item := range items {
-						@partials.ItemRow(item)
+						@partials.ItemRow(item, viewer.CanEdit)
 					}
 				</tbody>
 			</table>
 		}
 
-		if userName != "" {
-			<p class="welcome-text">Signed in as { userName }.</p>
-		}
 	</main>
 }

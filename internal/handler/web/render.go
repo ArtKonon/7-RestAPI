@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/a-h/templ"
@@ -16,32 +15,32 @@ import (
 	pages "libratrack/web/templates/pages"
 )
 
-// devCookieSecret signs profile cookies when no secret is configured. It is meant for
-// local development only: set COOKIE_SECRET for any shared deployment.
-const devCookieSecret = "libratrack-local-demo-secret"
-
 // Handler serves the HTML pages.
 type Handler struct {
-	repo         repository.BookRepository
-	cookieSecret []byte
+	repo repository.BookRepository
+	// accounts enables sign-in; nil means the catalog has no user accounts.
+	accounts Accounts
+	// editorsOnly lets only librarians and admins change the catalog.
+	editorsOnly bool
 }
 
 // Option configures a Handler.
 type Option func(*Handler)
 
-// WithCookieSecret sets the HMAC key of the profile cookie. An empty secret keeps the
-// development default.
-func WithCookieSecret(secret string) Option {
-	return func(h *Handler) {
-		if secret = strings.TrimSpace(secret); secret != "" {
-			h.cookieSecret = []byte(secret)
-		}
-	}
+// WithAccounts enables sign-in against accounts.
+func WithAccounts(accounts Accounts) Option {
+	return func(h *Handler) { h.accounts = accounts }
+}
+
+// WithEditorsOnly lets only signed-in librarians and admins change the catalog.
+// Without it every visitor may change it.
+func WithEditorsOnly(enabled bool) Option {
+	return func(h *Handler) { h.editorsOnly = enabled }
 }
 
 // NewHandler returns a Handler that reads and writes books through repo.
 func NewHandler(repo repository.BookRepository, opts ...Option) *Handler {
-	h := &Handler{repo: repo, cookieSecret: []byte(devCookieSecret)}
+	h := &Handler{repo: repo}
 	for _, opt := range opts {
 		opt(h)
 	}
@@ -50,7 +49,8 @@ func NewHandler(repo repository.BookRepository, opts ...Option) *Handler {
 
 // StartPage handles GET /.
 func (h *Handler) StartPage(w http.ResponseWriter, r *http.Request) {
-	h.renderPage(w, r, pages.StartPage(), pages.StartContent(), http.StatusOK)
+	viewer := h.viewer(r)
+	h.renderPage(w, r, pages.StartPage(viewer), pages.StartContent(viewer), http.StatusOK)
 }
 
 // Clock handles GET /clock; htmx polls it every 2 seconds from the start page.
@@ -59,7 +59,7 @@ func (h *Handler) Clock(w http.ResponseWriter, r *http.Request) {
 		h.renderComponent(w, r, pages.ClockBox(time.Now().Format(time.RFC1123)), http.StatusOK)
 		return
 	}
-	h.renderPage(w, r, pages.StartPage(), pages.StartContent(), http.StatusOK)
+	h.StartPage(w, r)
 }
 
 func isHTMX(r *http.Request) bool {

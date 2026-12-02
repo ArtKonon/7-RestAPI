@@ -11,7 +11,7 @@ const validSecret = "0123456789abcdef0123456789abcdef"
 func setEnv(t *testing.T, values map[string]string) {
 	t.Helper()
 	for _, key := range []string{
-		"PORT", "DATABASE_URL", "MIGRATIONS_PATH", "DB_LOG_LEVEL", "JWT_SECRET", "COOKIE_SECRET",
+		"PORT", "DATABASE_URL", "MIGRATIONS_PATH", "DB_LOG_LEVEL", "JWT_SECRET",
 		"REQUIRE_AUTH_FOR_WRITES", "GIN_MODE", "ADMIN_EMAIL", "ADMIN_PASSWORD",
 	} {
 		t.Setenv(key, values[key])
@@ -38,7 +38,7 @@ func TestLoad_Defaults(t *testing.T) {
 
 func TestLoad_ReadsValues(t *testing.T) {
 	setEnv(t, map[string]string{
-		"PORT": "9090", "JWT_SECRET": validSecret, "COOKIE_SECRET": "  cookie  ",
+		"PORT": "9090", "JWT_SECRET": validSecret,
 		"REQUIRE_AUTH_FOR_WRITES": "false", "GIN_MODE": "DEBUG", "DB_LOG_LEVEL": "Warn",
 		"ADMIN_EMAIL": " admin@example.com ",
 	})
@@ -47,7 +47,7 @@ func TestLoad_ReadsValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Port != "9090" || cfg.CookieSecret != "cookie" || cfg.AdminEmail != "admin@example.com" {
+	if cfg.Port != "9090" || cfg.AdminEmail != "admin@example.com" {
 		t.Fatalf("values were not read or trimmed: %+v", cfg)
 	}
 	if cfg.RequireAuthForWrites {

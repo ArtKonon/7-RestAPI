@@ -26,9 +26,6 @@ func main() {
 	}
 	gin.SetMode(cfg.GinMode)
 
-	if cfg.CookieSecret == "" {
-		log.Println("warning: COOKIE_SECRET is empty: profile cookies are signed with a development key")
-	}
 	if !cfg.RequireAuthForWrites {
 		log.Println("warning: REQUIRE_AUTH_FOR_WRITES=false: anyone can change the catalog without signing in")
 	}
@@ -57,11 +54,8 @@ func main() {
 	}
 
 	server := &http.Server{
-		Addr: ":" + cfg.Port,
-		Handler: app.NewRouterWithDB(db,
-			app.WithAuthForWrites(cfg.RequireAuthForWrites),
-			app.WithCookieSecret(cfg.CookieSecret),
-		),
+		Addr:              ":" + cfg.Port,
+		Handler:           app.NewRouterWithDB(db, app.WithAuthForWrites(cfg.RequireAuthForWrites)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

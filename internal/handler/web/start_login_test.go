@@ -30,32 +30,6 @@ func TestStartPageIncludesHTMXIntroAndClock(t *testing.T) {
 	}
 }
 
-func TestLoginPageSavesProfileAndFeedback(t *testing.T) {
-	h := NewHandler(nil)
-	profile := Profile{Name: "Jane Doe", Email: "jane@example.com", Feedback: "Need more classics"}
-	res := httptest.NewRecorder()
-	ssr := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("name=Jane+Doe&email=jane%40example.com&feedback=Need+more+classics"))
-	ssr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	h.SaveProfile(res, ssr)
-	if res.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", res.Code)
-	}
-	body := res.Body.String()
-	if !strings.Contains(body, "Jane Doe") || !strings.Contains(body, "jane@example.com") {
-		t.Fatalf("expected saved profile summary to render immediately, got %s", body)
-	}
-
-	req := httptest.NewRequest(http.MethodGet, "/login", nil)
-	for _, c := range res.Result().Cookies() {
-		req.AddCookie(c)
-	}
-	got := h.readProfile(req)
-	if got.Name != profile.Name || got.Email != profile.Email || got.Feedback != profile.Feedback {
-		t.Fatalf("profile mismatch: got %#v want %#v", got, profile)
-	}
-}
-
 func TestAuthorsPageUsesStoredBioAndSearch(t *testing.T) {
 	repo := repository.NewInMemoryBookRepository()
 	bio := "This is the actual author bio from the database."
@@ -84,25 +58,6 @@ func TestAuthorsPageUsesStoredBioAndSearch(t *testing.T) {
 	}
 	if !strings.Contains(body, "value=\"conan\"") {
 		t.Fatalf("expected authors search query preserved in form, got %s", body)
-	}
-}
-
-func TestSaveProfileRendersSummaryImmediately(t *testing.T) {
-	h := NewHandler(repository.NewInMemoryBookRepository())
-	res := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("name=Jane+Doe&email=jane%40example.com&feedback=Need+more+classics"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	h.SaveProfile(res, req)
-	if res.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", res.Code)
-	}
-	body := res.Body.String()
-	if !strings.Contains(body, "Saved profile: Jane Doe &middot; jane@example.com") {
-		t.Fatalf("expected inline profile summary after save, got: %s", body)
-	}
-	if strings.Contains(body, "value=\"Jane Doe\"") || strings.Contains(body, "value=\"jane@example.com\"") {
-		t.Fatalf("expected form values to clear after save, got: %s", body)
 	}
 }
 

@@ -1,0 +1,210 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"libratrack/internal/auth"
+	"libratrack/internal/model"
+	"libratrack/internal/repository"
+	pages "libratrack/web/templates/pages"
+	"libratrack/web/templates/partials"
+)
+
+// Accounts is what sign-in needs from the user store; repository.UserRepository
+// satisfies it.
+type Accounts interface {
+	GetByEmail(ctx context.Context, email string) (model.User, error)
+	GetByID(ctx context.Context, id int) (model.User, error)
+}
+
+const (
+	sessionCookieName = "libratrack_session"
+	// sessionTTL is shorter than the API token lifetime: a browser is easier to leave
+	// signed in on a shared computer.
+	sessionTTL = 12 * time.Hour
+	// defaultNext is opened after sign-in and sign-out.
+	defaultNext = "/books"
+)
+
+var errInvalidCredentials = errors.New("invalid email or password")
+
+type viewerKey struct{}
+
+// viewer returns who sends the request. The session cookie holds a signed token with
+// the user id; the role is read from the database on every request, so a changed or
+// removed account takes effect at once.
+func (h *Handler) viewer(r *http.Request) partials.Viewer {
+	if v, ok := r.Context().Value(viewerKey{}).(partials.Viewer); ok {
+		return v
+	}
+	v := partials.Viewer{SignInEnabled: h.accounts != nil}
+	if user, ok := h.sessionUser(r); ok {
+		v.Email, v.Role = user.Email, user.Role
+	}
+	v.CanEdit = !h.editorsOnly || isEditor(v.Role)
+	return v
+}
+
+func (h *Handler) sessionUser(r *http.Request) (model.User, bool) {
+	if h.accounts == nil {
+		return model.User{}, false
+	}
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		return model.User{}, false
+	}
+	claims, err := auth.ParseToken(cookie.Value)
+	if err != nil {
+		return model.User{}, false
+	}
+	user, err := h.accounts.GetByID(r.Context(), claims.UserID)
+	if err != nil {
+		if !errors.Is(err, repository.ErrNotFound) {
+			log.Printf("web: load session user: %v", err)
+		}
+		return model.User{}, false
+	}
+	return user, true
+}
+
+func isEditor(role string) bool {
+	return role == model.RoleLibrarian || role == model.RoleAdmin
+}
+
+// RequireEditor lets the request through only when the viewer may change the catalog.
+// A visitor without a session is sent to the sign-in page; a signed-in reader gets 403.
+func (h *Handler) RequireEditor(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		viewer := h.viewer(r)
+		if viewer.CanEdit {
+			next(w, r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)))
+			return
+		}
+		if viewer.SignedIn() {
+			http.Error(w, "Your account cannot change the catalog. Ask an administrator for the librarian role.", http.StatusForbidden)
+			return
+		}
+
+		target := "/login"
+		if r.Method == http.MethodGet {
+			target += "?next=" + url.QueryEscape(r.URL.RequestURI())
+		}
+		if isHTMX(r) {
+			// htmx follows HX-Redirect with a full page load.
+			w.Header().Set("HX-Redirect", target)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
+	}
+}
+
+// LoginPage handles GET /login?next=.
+func (h *Handler) LoginPage(w http.ResponseWriter, r *http.Request) {
+	h.renderLogin(w, r, pages.LoginForm{Next: safeNext(r.URL.Query().Get("next"))}, http.StatusOK)
+}
+
+// Login handles POST /login. Unknown emails and wrong passwords get the same answer
+// in the same time, so the form does not reveal which emails have accounts.
+func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	if h.accounts == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
+	form := pages.LoginForm{
+		Email: strings.TrimSpace(r.FormValue("email")),
+		Next:  safeNext(r.FormValue("next")),
+	}
+
+	user, err := h.authenticate(r.Context(), form.Email, r.FormValue("password"))
+	if errors.Is(err, errInvalidCredentials) {
+		form.Error = "Invalid email or password."
+		h.renderLogin(w, r, form, http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	token, err := auth.GenerateToken(user.ID, user.Role, sessionTTL)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+
+	setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
+	next := form.Next
+	if next == "" {
+		next = defaultNext
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// Logout handles POST /logout. It is a POST, so another site cannot sign a user out
+// with a link or an image.
+func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
+	setSessionCookie(w, r, "", -1)
+	http.Redirect(w, r, defaultNext, http.StatusSeeOther)
+}
+
+func (h *Handler) authenticate(ctx context.Context, email, password string) (model.User, error) {
+	normalized, err := auth.NormalizeEmail(email)
+	if err != nil {
+		auth.CompareWithDummy(password)
+		return model.User{}, errInvalidCredentials
+	}
+	user, err := h.accounts.GetByEmail(ctx, normalized)
+	if errors.Is(err, repository.ErrNotFound) {
+		auth.CompareWithDummy(password)
+		return model.User{}, errInvalidCredentials
+	}
+	if err != nil {
+		return model.User{}, err
+	}
+	if auth.ComparePassword(password, user.PasswordHash) != nil {
+		return model.User{}, errInvalidCredentials
+	}
+	return user, nil
+}
+
+func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, form pages.LoginForm, status int) {
+	viewer := h.viewer(r)
+	h.renderPage(w, r, pages.LoginPage(form, viewer), pages.LoginContent(form, viewer), status)
+}
+
+// setSessionCookie stores value; a negative maxAge deletes the cookie. HttpOnly keeps
+// the token away from scripts and SameSite=Lax keeps it off cross-site form posts.
+func setSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// safeNext accepts only a local path, so the sign-in form cannot redirect to another
+// site ("//evil.example", "/\evil.example", "https://evil.example").
+func safeNext(raw string) string {
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.HasPrefix(raw, `/\`) {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+		return ""
+	}
+	return raw
+}

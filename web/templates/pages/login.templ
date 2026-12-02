@@ -5,72 +5,53 @@ import (
 	"libratrack/web/templates/partials"
 )
 
-templ LoginPage(name string, email string, feedback string, savedName string, savedEmail string, savedFeedback string) {
-	@layout.Base("Login", LoginContent(name, email, feedback, savedName, savedEmail, savedFeedback))
+// LoginForm is the state of the sign-in form.
+type LoginForm struct {
+	Email string
+	// Next is the local path to open after a successful sign-in.
+	Next  string
+	Error string
 }
 
-templ LoginContent(name string, email string, feedback string, savedName string, savedEmail string, savedFeedback string) {
+templ LoginPage(form LoginForm, viewer partials.Viewer) {
+	@layout.Base("Sign in", LoginContent(form, viewer))
+}
+
+templ LoginContent(form LoginForm, viewer partials.Viewer) {
 	<main class="container">
-		@partials.MainNav("login")
+		@partials.MainNav("login", viewer)
 		<header class="page-header">
-			<div class="eyebrow">Profile</div>
-			<h1>Login and feedback</h1>
-			<p class="muted-text">Enter your name and email to keep your profile and leave a quick note for the team.</p>
+			<div class="eyebrow">Staff</div>
+			<h1>Sign in</h1>
+			<p class="muted-text">Librarians and administrators sign in to change the catalog. Reading the catalog needs no account.</p>
 		</header>
-
-		<form class="book-form" method="post" action="/login" novalidate onsubmit="return validateLoginForm(this);">
-			<div class="field-group">
-				<div class="field">
-					<label for="name">Name</label>
-					<input id="name" name="name" type="text" value={ name } placeholder="Your name" oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')" />
-				</div>
-				<div class="field">
-					<label for="email">Email</label>
-					<input id="email" name="email" type="text" inputmode="email" value={ email } placeholder="you@example.com" oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')" />
-				</div>
-			</div>
-			<div class="field field-block">
-				<label for="feedback">Feedback</label>
-				<textarea id="feedback" name="feedback" rows="6" placeholder="Write your wishes, notes or improvement ideas here...">{ feedback }</textarea>
-			</div>
-			<div class="form-actions">
-				<button class="button primary" type="submit">Save profile</button>
-			</div>
-		</form>
-		<script>
-			function validateLoginForm(form) {
-				const nameField = form.querySelector('#name');
-				const emailField = form.querySelector('#email');
-				const nameValue = nameField.value.trim();
-				const emailValue = emailField.value.trim();
-
-				if (!nameValue) {
-					nameField.setCustomValidity('Please fill out this field.');
-					nameField.reportValidity();
-					return false;
-				}
-				nameField.setCustomValidity('');
-
-				if (!emailValue) {
-					emailField.setCustomValidity('Please fill out this field.');
-					emailField.reportValidity();
-					return false;
-				}
-
-				const emailPattern = /^[^\s@]+@[^\s@]+(?:\.[^\s@]+)+$/;
-				const validEmail = emailPattern.test(emailValue);
-				emailField.setCustomValidity(validEmail ? '' : 'Please enter a valid email address.');
-				if (!validEmail) {
-					emailField.reportValidity();
-					return false;
-				}
-
-				return true;
+		if !viewer.SignInEnabled {
+			@partials.ErrorState("Sign-in is not available: this catalog runs without user accounts.")
+		} else if viewer.SignedIn() {
+			<p class="welcome-text">Signed in as { viewer.Email } ({ viewer.Role }).</p>
+			if !viewer.CanEdit {
+				<p class="muted-text">This account can read the catalog. Ask an administrator for the librarian role to change it.</p>
 			}
-		</script>
-
-		if savedName != "" || savedEmail != "" || savedFeedback != "" {
-			<p class="welcome-text">Saved profile: { savedName } &middot; { savedEmail }</p>
+		} else {
+			if form.Error != "" {
+				@partials.ErrorState(form.Error)
+			}
+			<form class="book-form" method="post" action="/login">
+				<input type="hidden" name="next" value={ form.Next }/>
+				<div class="field-group">
+					<div class="field">
+						<label for="email">Email</label>
+						<input id="email" name="email" type="email" autocomplete="username" value={ form.Email } required/>
+					</div>
+					<div class="field">
+						<label for="password">Password</label>
+						<input id="password" name="password" type="password" autocomplete="current-password" required/>
+					</div>
+				</div>
+				<div class="form-actions left">
+					<button class="button primary" type="submit">Sign in</button>
+				</div>
+			</form>
 		}
 	</main>
 }

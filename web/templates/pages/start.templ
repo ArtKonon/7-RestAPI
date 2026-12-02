@@ -7,13 +7,13 @@ import (
 	"libratrack/web/templates/partials"
 )
 
-templ StartPage() {
-	@layout.Base("Project", StartContent())
+templ StartPage(viewer partials.Viewer) {
+	@layout.Base("Project", StartContent(viewer))
 }
 
-templ StartContent() {
+templ StartContent(viewer partials.Viewer) {
 	<main class="container">
-		@partials.MainNav("home")
+		@partials.MainNav("home", viewer)
 		<section class="hero-panel">
 			<div class="hero-copy">
 				<div class="eyebrow">Project overview</div>

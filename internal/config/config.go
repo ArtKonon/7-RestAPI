@@ -24,9 +24,9 @@ type Config struct {
 	// DBLogLevel is one of silent, error, warn, info. Info logs every SQL query,
 	// which the theme 8 check relies on to count SELECTs.
 	DBLogLevel string
-	// JWTSecret is required and only validated here: package auth reads JWT_SECRET itself.
-	JWTSecret    string
-	CookieSecret string
+	// JWTSecret signs API tokens and browser sessions. It is required and only
+	// validated here: package auth reads JWT_SECRET itself.
+	JWTSecret string
 	// RequireAuthForWrites protects catalog writes (books, categories, authors, copies)
 	// with a librarian or admin account. It is on unless REQUIRE_AUTH_FOR_WRITES=false.
 	RequireAuthForWrites bool
@@ -46,7 +46,6 @@ func Load() (Config, error) {
 		MigrationsPath: getenv("MIGRATIONS_PATH", "migrations"),
 		DBLogLevel:     strings.ToLower(getenv("DB_LOG_LEVEL", "info")),
 		JWTSecret:      os.Getenv("JWT_SECRET"),
-		CookieSecret:   strings.TrimSpace(os.Getenv("COOKIE_SECRET")),
 		GinMode:        ginMode(os.Getenv("GIN_MODE")),
 		AdminEmail:     strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
 		AdminPassword:  os.Getenv("ADMIN_PASSWORD"),

@@ -43,19 +43,13 @@ type Option func(*options)
 
 type options struct {
 	requireAuthForWrites bool
-	cookieSecret         string
 }
 
-// WithAuthForWrites requires a librarian or admin token for catalog writes (books,
-// categories, authors, copies and the HTML forms). Without it these routes are
-// public. cmd/api turns it on unless REQUIRE_AUTH_FOR_WRITES=false.
+// WithAuthForWrites lets only librarians and admins change the catalog: the API
+// needs their bearer token and the HTML forms need their sign-in session. Without it
+// these routes are public. cmd/api turns it on unless REQUIRE_AUTH_FOR_WRITES=false.
 func WithAuthForWrites(enabled bool) Option {
 	return func(o *options) { o.requireAuthForWrites = enabled }
-}
-
-// WithCookieSecret sets the key that signs the profile cookie of the HTML catalog.
-func WithCookieSecret(secret string) Option {
-	return func(o *options) { o.cookieSecret = secret }
 }
 
 // NewRouterWithDB returns the server API on PostgreSQL. It only stores db, so it can
@@ -120,7 +114,11 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	admin.GET("/users", userHandler.List)
 	admin.PUT("/users/:id/role", userHandler.UpdateRole)
 
-	registerWebRoutes(router, webhandler.NewHandler(books, webhandler.WithCookieSecret(o.cookieSecret)), catalogWriteGuard...)
+	web := webhandler.NewHandler(books,
+		webhandler.WithAccounts(users),
+		webhandler.WithEditorsOnly(o.requireAuthForWrites),
+	)
+	registerWebRoutes(router, web)
 	return router
 }
 
@@ -168,25 +166,42 @@ func mountSwagger(router *gin.Engine) {
 	})
 }
 
-// registerWebRoutes mounts the HTML catalog. writeGuard runs before the routes that
-// change books or authors.
-func registerWebRoutes(router *gin.Engine, h *webhandler.Handler, writeGuard ...gin.HandlerFunc) {
-	router.GET("/", wrap(h.StartPage))
-	router.GET("/clock", wrap(h.Clock))
-	router.GET("/books", wrap(h.ListBooksPage))
-	router.GET("/books/new", wrap(h.NewBookPage))
-	router.GET("/books/:id/edit", wrap(h.EditBookPage))
-	router.GET("/authors", wrap(h.AuthorsPage))
-	router.GET("/authors/:name/edit", wrap(h.EditAuthorPage))
-	router.GET("/login", wrap(h.LoginPage))
-	router.POST("/login", wrap(h.SaveProfile))
+// registerWebRoutes mounts the HTML catalog. The pages that change the catalog go
+// through h.RequireEditor, and every form post is checked against cross-site requests.
+func registerWebRoutes(router *gin.Engine, h *webhandler.Handler) {
 	router.GET("/static/*filepath", gin.WrapH(http.StripPrefix("/static/", http.FileServer(http.FS(webasset.AssetFS)))))
 
-	writes := router.Group("", writeGuard...)
-	writes.POST("/books", wrap(h.CreateBook))
-	writes.POST("/books/:id", wrap(h.UpdateBook))
-	writes.DELETE("/books/:id", wrap(h.DeleteBook))
-	writes.POST("/authors/:name", wrap(h.UpdateAuthor))
+	pages := router.Group("", crossOriginGuard())
+	pages.GET("/", wrap(h.StartPage))
+	pages.GET("/clock", wrap(h.Clock))
+	pages.GET("/books", wrap(h.ListBooksPage))
+	pages.GET("/authors", wrap(h.AuthorsPage))
+	pages.GET("/login", wrap(h.LoginPage))
+	pages.POST("/login", wrap(h.Login))
+	pages.POST("/logout", wrap(h.Logout))
+
+	pages.GET("/books/new", wrap(h.RequireEditor(h.NewBookPage)))
+	pages.GET("/books/:id/edit", wrap(h.RequireEditor(h.EditBookPage)))
+	pages.GET("/authors/:name/edit", wrap(h.RequireEditor(h.EditAuthorPage)))
+	pages.POST("/books", wrap(h.RequireEditor(h.CreateBook)))
+	pages.POST("/books/:id", wrap(h.RequireEditor(h.UpdateBook)))
+	pages.DELETE("/books/:id", wrap(h.RequireEditor(h.DeleteBook)))
+	pages.POST("/authors/:name", wrap(h.RequireEditor(h.UpdateAuthor)))
+}
+
+// crossOriginGuard rejects state-changing requests that a browser sends from another
+// site (CSRF). It uses the Sec-Fetch-Site and Origin headers, so the forms need no
+// token. Safe methods (GET, HEAD, OPTIONS) always pass.
+func crossOriginGuard() gin.HandlerFunc {
+	protection := http.NewCrossOriginProtection()
+	return func(c *gin.Context) {
+		if err := protection.Check(c.Request); err != nil {
+			c.String(http.StatusForbidden, "cross-origin request rejected")
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
 }
 
 // wrap adapts a net/http handler to gin and copies the gin path parameters into
