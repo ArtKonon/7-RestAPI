@@ -20,16 +20,17 @@ import (
 )
 
 func main() {
-	cfg := config.Load()
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("configuration: %v", err)
+	}
 	gin.SetMode(cfg.GinMode)
 
-	// Missing secrets are warnings, not fatal errors: the catalog works without them
-	// (the theme 8 check starts the server with DATABASE_URL and PORT only).
-	if cfg.JWTSecret == "" {
-		log.Println("warning: JWT_SECRET is empty: login and token-protected routes will fail until it is set")
-	}
 	if cfg.CookieSecret == "" {
 		log.Println("warning: COOKIE_SECRET is empty: profile cookies are signed with a development key")
+	}
+	if !cfg.RequireAuthForWrites {
+		log.Println("warning: REQUIRE_AUTH_FOR_WRITES=false: anyone can change the catalog without signing in")
 	}
 
 	if err := repository.RunMigrations(cfg.DatabaseURL, cfg.MigrationsPath); err != nil {
@@ -53,9 +54,6 @@ func main() {
 			log.Fatalf("ensure admin account: %v", err)
 		}
 		log.Printf("admin account %s is ready", cfg.AdminEmail)
-	}
-	if cfg.RequireAuthForWrites {
-		log.Println("catalog writes require a librarian or admin token (REQUIRE_AUTH_FOR_WRITES=true)")
 	}
 
 	server := &http.Server{

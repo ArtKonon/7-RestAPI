@@ -1,5 +1,7 @@
 # binaries and test artifacts
 /api
+/bin/
+*.log
 *.exe
 *.out
 test.json
@@ -10,3 +12,6 @@ result.json
 !.env.example
 .idea/
 .vscode/
+
+# OS files
+.DS_Store

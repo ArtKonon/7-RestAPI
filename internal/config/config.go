@@ -2,6 +2,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -9,6 +11,10 @@ import (
 
 // DefaultDatabaseURL matches the credentials in docker-compose.yml.
 const DefaultDatabaseURL = "postgres://libratrack:libratrack@localhost:5432/libratrack?sslmode=disable"
+
+// MinJWTSecretBytes is the shortest accepted JWT_SECRET. HS256 signs with SHA-256,
+// so a key shorter than 32 bytes is weaker than the algorithm.
+const MinJWTSecretBytes = 32
 
 // Config holds every setting the server reads at startup.
 type Config struct {
@@ -18,33 +24,53 @@ type Config struct {
 	// DBLogLevel is one of silent, error, warn, info. Info logs every SQL query,
 	// which the theme 8 check relies on to count SELECTs.
 	DBLogLevel string
-	// JWTSecret is only checked for emptiness here: package auth reads JWT_SECRET itself.
+	// JWTSecret is required and only validated here: package auth reads JWT_SECRET itself.
 	JWTSecret    string
 	CookieSecret string
 	// RequireAuthForWrites protects catalog writes (books, categories, authors, copies)
-	// with a librarian or admin token. It is off by default because the theme 8 smoke
-	// test writes to the catalog without a token.
+	// with a librarian or admin account. It is on unless REQUIRE_AUTH_FOR_WRITES=false.
 	RequireAuthForWrites bool
 	GinMode              string
-	// AdminEmail and AdminPassword, when both are set, create or promote an admin at startup.
+	// AdminEmail promotes that account to admin at startup; with AdminPassword it also
+	// creates the account when it does not exist.
 	AdminEmail    string
 	AdminPassword string
 }
 
-// Load reads the configuration from the environment and applies defaults.
-func Load() Config {
-	return Config{
-		Port:                 getenv("PORT", "8080"),
-		DatabaseURL:          getenv("DATABASE_URL", DefaultDatabaseURL),
-		MigrationsPath:       getenv("MIGRATIONS_PATH", "migrations"),
-		DBLogLevel:           strings.ToLower(getenv("DB_LOG_LEVEL", "info")),
-		JWTSecret:            os.Getenv("JWT_SECRET"),
-		CookieSecret:         strings.TrimSpace(os.Getenv("COOKIE_SECRET")),
-		RequireAuthForWrites: getbool("REQUIRE_AUTH_FOR_WRITES"),
-		GinMode:              ginMode(os.Getenv("GIN_MODE")),
-		AdminEmail:           strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
-		AdminPassword:        os.Getenv("ADMIN_PASSWORD"),
+// Load reads the configuration from the environment, applies defaults and rejects
+// settings the server cannot run safely with.
+func Load() (Config, error) {
+	cfg := Config{
+		Port:           getenv("PORT", "8080"),
+		DatabaseURL:    getenv("DATABASE_URL", DefaultDatabaseURL),
+		MigrationsPath: getenv("MIGRATIONS_PATH", "migrations"),
+		DBLogLevel:     strings.ToLower(getenv("DB_LOG_LEVEL", "info")),
+		JWTSecret:      os.Getenv("JWT_SECRET"),
+		CookieSecret:   strings.TrimSpace(os.Getenv("COOKIE_SECRET")),
+		GinMode:        ginMode(os.Getenv("GIN_MODE")),
+		AdminEmail:     strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
+		AdminPassword:  os.Getenv("ADMIN_PASSWORD"),
 	}
+
+	var problems []error
+	requireAuth, err := getbool("REQUIRE_AUTH_FOR_WRITES", true)
+	if err != nil {
+		problems = append(problems, err)
+	}
+	cfg.RequireAuthForWrites = requireAuth
+
+	switch {
+	case cfg.JWTSecret == "":
+		problems = append(problems, errors.New("JWT_SECRET is required (generate one with: openssl rand -hex 32)"))
+	case len(cfg.JWTSecret) < MinJWTSecretBytes:
+		problems = append(problems, fmt.Errorf("JWT_SECRET must be at least %d bytes long", MinJWTSecretBytes))
+	}
+	// ADMIN_EMAIL alone promotes an existing account; a password without an email
+	// is a mistake that would otherwise be ignored.
+	if cfg.AdminEmail == "" && cfg.AdminPassword != "" {
+		problems = append(problems, errors.New("ADMIN_PASSWORD is set but ADMIN_EMAIL is empty"))
+	}
+	return cfg, errors.Join(problems...)
 }
 
 func getenv(key, fallback string) string {
@@ -54,10 +80,18 @@ func getenv(key, fallback string) string {
 	return fallback
 }
 
-// getbool treats anything strconv.ParseBool does not accept as false.
-func getbool(key string) bool {
-	value, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(key)))
-	return err == nil && value
+// getbool returns fallback for an unset variable and an error for a value that
+// strconv.ParseBool does not accept, so a typo never switches a protection off.
+func getbool(key string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fallback, fmt.Errorf("%s must be true or false, got %q", key, raw)
+	}
+	return value, nil
 }
 
 // ginMode returns a mode gin.SetMode accepts (it panics on unknown values).

@@ -48,7 +48,7 @@ type options struct {
 
 // WithAuthForWrites requires a librarian or admin token for catalog writes (books,
 // categories, authors, copies and the HTML forms). Without it these routes are
-// public, which is what the theme 8 smoke test expects.
+// public. cmd/api turns it on unless REQUIRE_AUTH_FOR_WRITES=false.
 func WithAuthForWrites(enabled bool) Option {
 	return func(o *options) { o.requireAuthForWrites = enabled }
 }

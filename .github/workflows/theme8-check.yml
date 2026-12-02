@@ -21,9 +21,9 @@ jobs:
     name: Static checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -155,9 +155,9 @@ jobs:
       TEST_URL: postgres://libratrack:libratrack@localhost:5432/libratrack_test?sslmode=disable
       MIGR_URL: postgres://libratrack:libratrack@localhost:5432/libratrack_migr?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -266,7 +266,11 @@ jobs:
           build_app() { go build -o bin/api ./cmd/api; }
           check "go build ./cmd/api" build_app
 
-          DATABASE_URL="$APP_URL" MIGRATIONS_PATH=migrations PORT=8080 ./bin/api > app.log 2>&1 &
+          # The server protects catalog writes and requires JWT_SECRET by default. This
+          # smoke test checks the API contract without accounts, so it switches the
+          # protection off explicitly and uses a throwaway secret for this run only.
+          REQUIRE_AUTH_FOR_WRITES=false JWT_SECRET="$(openssl rand -hex 32)" \
+            DATABASE_URL="$APP_URL" MIGRATIONS_PATH=migrations PORT=8080 ./bin/api > app.log 2>&1 &
           echo $! > app.pid
           trap 'kill $(cat app.pid) 2>/dev/null || true' EXIT
 
@@ -418,7 +422,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: theme8-logs
           path: |
