@@ -11,6 +11,7 @@ import (
 
 	"libratrack/internal/auth"
 	"libratrack/internal/model"
+	"libratrack/internal/ratelimit"
 	"libratrack/internal/repository"
 )
 
@@ -41,6 +42,22 @@ func (f *fakeAccounts) GetByID(_ context.Context, id int) (model.User, error) {
 		return model.User{}, repository.ErrNotFound
 	}
 	return user, nil
+}
+
+// Create stores user with the next free id, like the users table with its unique email.
+func (f *fakeAccounts) Create(_ context.Context, user *model.User) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	nextID := 1
+	for id, existing := range f.users {
+		if existing.Email == user.Email {
+			return repository.ErrConflict
+		}
+		nextID = max(nextID, id+1)
+	}
+	user.ID = nextID
+	f.users[user.ID] = *user
+	return nil
 }
 
 func (f *fakeAccounts) setRole(id int, role string) {
@@ -151,6 +168,28 @@ func TestLoginRejectsBadCredentialsTheSameWay(t *testing.T) {
 				t.Fatalf("the form must keep the email and drop the password, got: %s", body)
 			}
 		})
+	}
+}
+
+func TestLoginIsThrottledAfterRepeatedFailures(t *testing.T) {
+	h := NewHandler(repository.NewInMemoryBookRepository(), WithAccounts(newAccounts(t)), WithLoginLimiter(ratelimit.NewLoginLimiter()))
+	attempt := func(pass string) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		h.Login(res, postForm("/login", url.Values{"email": {"librarian@example.com"}, "password": {pass}}))
+		return res
+	}
+
+	for i := 1; i <= ratelimit.LoginFailuresPerAccount; i++ {
+		if res := attempt("wrong password"); res.Code != http.StatusUnauthorized {
+			t.Fatalf("failure %d: status %d, want 401", i, res.Code)
+		}
+	}
+	res := attempt(password)
+	if res.Code != http.StatusTooManyRequests || res.Header().Get("Retry-After") == "" {
+		t.Fatalf("status %d, Retry-After %q; want 429 with Retry-After", res.Code, res.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(res.Body.String(), "Too many failed sign-in attempts") || len(res.Result().Cookies()) != 0 {
+		t.Fatalf("expected the throttling message and no session, got: %s", res.Body.String())
 	}
 }
 

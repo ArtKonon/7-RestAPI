@@ -2,7 +2,9 @@ package handler
 
 import (
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -10,6 +12,7 @@ import (
 	"libratrack/internal/apierror"
 	"libratrack/internal/auth"
 	"libratrack/internal/model"
+	"libratrack/internal/ratelimit"
 	"libratrack/internal/repository"
 )
 
@@ -17,12 +20,14 @@ const tokenTTL = 24 * time.Hour
 
 // AuthHandler serves registration and login.
 type AuthHandler struct {
-	users repository.UserRepository
+	users   repository.UserRepository
+	limiter *ratelimit.LoginLimiter
 }
 
-// NewAuthHandler returns a handler backed by users.
-func NewAuthHandler(users repository.UserRepository) *AuthHandler {
-	return &AuthHandler{users: users}
+// NewAuthHandler returns a handler backed by users. limiter throttles failed logins;
+// nil turns throttling off.
+func NewAuthHandler(users repository.UserRepository, limiter *ratelimit.LoginLimiter) *AuthHandler {
+	return &AuthHandler{users: users, limiter: limiter}
 }
 
 type userResponse struct {
@@ -36,43 +41,29 @@ func newUserResponse(user model.User) userResponse {
 }
 
 // Register handles POST /api/v1/auth/register. Only email and password are read from
-// the body (model.RegisterRequest); every new account is a reader.
+// the body (model.RegisterRequest); every new account is a reader (auth.Register).
 func (h *AuthHandler) Register(c *gin.Context) {
 	var req model.RegisterRequest
 	if err := decodeJSON(c, &req); err != nil {
 		validationError(c, "invalid request body")
 		return
 	}
-	email, err := auth.NormalizeEmail(req.Email)
-	if err != nil {
+	user, err := auth.Register(c.Request.Context(), h.users, req.Email, req.Password)
+	switch {
+	case errors.Is(err, auth.ErrInvalidEmail), errors.Is(err, auth.ErrInvalidPassword):
 		validationError(c, err.Error())
-		return
-	}
-	if err := auth.ValidatePassword(req.Password); err != nil {
-		validationError(c, err.Error())
-		return
-	}
-	hash, err := auth.HashPassword(req.Password)
-	if err != nil {
+	case errors.Is(err, auth.ErrEmailTaken):
+		apierror.Write(c, http.StatusUnprocessableEntity, apierror.CodeDuplicateEmail, err.Error())
+	case err != nil:
 		apierror.Internal(c, err)
-		return
+	default:
+		c.JSON(http.StatusCreated, newUserResponse(user))
 	}
-
-	user := model.User{Email: email, PasswordHash: hash, Role: model.RoleReader}
-	err = h.users.Create(c.Request.Context(), &user)
-	if errors.Is(err, repository.ErrConflict) {
-		apierror.Write(c, http.StatusUnprocessableEntity, apierror.CodeDuplicateEmail, "email already registered")
-		return
-	}
-	if err != nil {
-		apierror.Internal(c, err)
-		return
-	}
-	c.JSON(http.StatusCreated, newUserResponse(user))
 }
 
 // Login handles POST /api/v1/auth/login. An unknown email and a wrong password give the
 // same 401 and take the same time, so the response does not reveal which accounts exist.
+// Too many failures from one client give 429 with Retry-After.
 func (h *AuthHandler) Login(c *gin.Context) {
 	unauthorized := func() {
 		apierror.Write(c, http.StatusUnauthorized, apierror.CodeUnauthorized, "invalid credentials")
@@ -83,15 +74,22 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		unauthorized()
 		return
 	}
-	email, err := auth.NormalizeEmail(req.Email)
-	if err != nil {
-		unauthorized()
-		return
+	ip := c.ClientIP()
+	if h.limiter != nil {
+		if ok, wait := h.limiter.Allow(ip, req.Email); !ok {
+			retryAfter := int(math.Ceil(wait.Seconds()))
+			c.Header("Retry-After", strconv.Itoa(retryAfter))
+			apierror.Write(c, http.StatusTooManyRequests, apierror.CodeTooManyRequests,
+				"too many failed login attempts, retry in "+strconv.Itoa(retryAfter)+" seconds")
+			return
+		}
 	}
 
-	user, err := h.users.GetByEmail(c.Request.Context(), email)
-	if errors.Is(err, repository.ErrNotFound) {
-		auth.CompareWithDummy(req.Password)
+	user, err := auth.Authenticate(c.Request.Context(), h.users, req.Email, req.Password)
+	if errors.Is(err, auth.ErrInvalidCredentials) {
+		if h.limiter != nil {
+			h.limiter.Failed(ip, req.Email)
+		}
 		unauthorized()
 		return
 	}
@@ -99,9 +97,8 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		apierror.Internal(c, err)
 		return
 	}
-	if err := auth.ComparePassword(req.Password, user.PasswordHash); err != nil {
-		unauthorized()
-		return
+	if h.limiter != nil {
+		h.limiter.Succeeded(ip, req.Email)
 	}
 
 	token, err := auth.GenerateToken(user.ID, user.Role, tokenTTL)

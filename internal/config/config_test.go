@@ -12,7 +12,7 @@ func setEnv(t *testing.T, values map[string]string) {
 	t.Helper()
 	for _, key := range []string{
 		"PORT", "DATABASE_URL", "MIGRATIONS_PATH", "DB_LOG_LEVEL", "JWT_SECRET",
-		"REQUIRE_AUTH_FOR_WRITES", "GIN_MODE", "ADMIN_EMAIL", "ADMIN_PASSWORD",
+		"REQUIRE_AUTH_FOR_WRITES", "GIN_MODE", "ADMIN_EMAIL", "ADMIN_PASSWORD", "TRUSTED_PROXIES",
 	} {
 		t.Setenv(key, values[key])
 	}
@@ -40,7 +40,7 @@ func TestLoad_ReadsValues(t *testing.T) {
 	setEnv(t, map[string]string{
 		"PORT": "9090", "JWT_SECRET": validSecret,
 		"REQUIRE_AUTH_FOR_WRITES": "false", "GIN_MODE": "DEBUG", "DB_LOG_LEVEL": "Warn",
-		"ADMIN_EMAIL": " admin@example.com ",
+		"ADMIN_EMAIL": " admin@example.com ", "TRUSTED_PROXIES": " 10.0.0.1, ,172.16.0.0/12 ",
 	})
 
 	cfg, err := Load()
@@ -55,6 +55,9 @@ func TestLoad_ReadsValues(t *testing.T) {
 	}
 	if cfg.GinMode != "debug" || cfg.DBLogLevel != "warn" {
 		t.Fatalf("GinMode = %q, DBLogLevel = %q; want debug and warn", cfg.GinMode, cfg.DBLogLevel)
+	}
+	if len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[0] != "10.0.0.1" || cfg.TrustedProxies[1] != "172.16.0.0/12" {
+		t.Fatalf("TrustedProxies = %q, want [10.0.0.1 172.16.0.0/12]", cfg.TrustedProxies)
 	}
 }
 
@@ -87,6 +90,11 @@ func TestLoad_RejectsUnsafeSettings(t *testing.T) {
 			name: "admin password without email",
 			env:  map[string]string{"JWT_SECRET": validSecret, "ADMIN_PASSWORD": "long-enough-password"},
 			want: "ADMIN_EMAIL is empty",
+		},
+		{
+			name: "proxy that is not an address",
+			env:  map[string]string{"JWT_SECRET": validSecret, "TRUSTED_PROXIES": "10.0.0.1,proxy.local"},
+			want: `"proxy.local" is not an IP address or CIDR`,
 		},
 	}
 	for _, tt := range tests {

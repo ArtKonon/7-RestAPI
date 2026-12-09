@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -35,6 +36,9 @@ type Config struct {
 	// creates the account when it does not exist.
 	AdminEmail    string
 	AdminPassword string
+	// TrustedProxies are the reverse proxies (IPs or CIDRs) whose X-Forwarded-For
+	// header gives the client address. Empty means the peer address is the client.
+	TrustedProxies []string
 }
 
 // Load reads the configuration from the environment, applies defaults and rejects
@@ -49,6 +53,7 @@ func Load() (Config, error) {
 		GinMode:        ginMode(os.Getenv("GIN_MODE")),
 		AdminEmail:     strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
 		AdminPassword:  os.Getenv("ADMIN_PASSWORD"),
+		TrustedProxies: getlist("TRUSTED_PROXIES"),
 	}
 
 	var problems []error
@@ -69,7 +74,25 @@ func Load() (Config, error) {
 	if cfg.AdminEmail == "" && cfg.AdminPassword != "" {
 		problems = append(problems, errors.New("ADMIN_PASSWORD is set but ADMIN_EMAIL is empty"))
 	}
+	for _, proxy := range cfg.TrustedProxies {
+		if net.ParseIP(proxy) == nil {
+			if _, _, err := net.ParseCIDR(proxy); err != nil {
+				problems = append(problems, fmt.Errorf("TRUSTED_PROXIES: %q is not an IP address or CIDR", proxy))
+			}
+		}
+	}
 	return cfg, errors.Join(problems...)
+}
+
+// getlist splits a comma-separated variable and drops empty items.
+func getlist(key string) []string {
+	var out []string
+	for _, item := range strings.Split(os.Getenv(key), ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func getenv(key, fallback string) string {

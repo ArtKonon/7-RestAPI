@@ -2,6 +2,7 @@
 package app
 
 import (
+	"log"
 	"net/http"
 	"path"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	webhandler "libratrack/internal/handler/web"
 	"libratrack/internal/middleware"
 	"libratrack/internal/model"
+	"libratrack/internal/ratelimit"
 	"libratrack/internal/repository"
 	"libratrack/swagger"
 	webasset "libratrack/web"
@@ -24,7 +26,7 @@ import (
 // storage. The autotests use only this function.
 func NewRouter() http.Handler {
 	books := repository.NewInMemoryBookRepository()
-	router := newBaseRouter()
+	router := newBaseRouter(nil)
 
 	flat := handler.NewFlatBookHandler(books)
 	api := router.Group("/api/v1")
@@ -43,6 +45,7 @@ type Option func(*options)
 
 type options struct {
 	requireAuthForWrites bool
+	trustedProxies       []string
 }
 
 // WithAuthForWrites lets only librarians and admins change the catalog: the API
@@ -50,6 +53,13 @@ type options struct {
 // these routes are public. cmd/api turns it on unless REQUIRE_AUTH_FOR_WRITES=false.
 func WithAuthForWrites(enabled bool) Option {
 	return func(o *options) { o.requireAuthForWrites = enabled }
+}
+
+// WithTrustedProxies names the reverse proxies (IPs or CIDRs) whose X-Forwarded-For
+// header gives the client address. Without it the peer address is the client
+// address, so a client cannot fake its address to get around the login limit.
+func WithTrustedProxies(proxies []string) Option {
+	return func(o *options) { o.trustedProxies = proxies }
 }
 
 // NewRouterWithDB returns the server API on PostgreSQL. It only stores db, so it can
@@ -66,7 +76,9 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	authorHandler := handler.NewAuthorHandler(repository.NewAuthorRepository(db))
 	copyHandler := handler.NewCopyHandler(repository.NewCopyRepository(db))
 	users := repository.NewUserRepository(db)
-	authHandler := handler.NewAuthHandler(users)
+	// One limiter for the API and the HTML sign-in, so both count the same failures.
+	loginLimiter := ratelimit.NewLoginLimiter()
+	authHandler := handler.NewAuthHandler(users, loginLimiter)
 	userHandler := handler.NewUserHandler(users)
 	loanHandler := handler.NewLoanHandler(repository.NewLoanRepository(db))
 
@@ -76,7 +88,7 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 		catalogWriteGuard = staffOnly
 	}
 
-	router := newBaseRouter()
+	router := newBaseRouter(o.trustedProxies)
 	api := router.Group("/api/v1")
 
 	// Public: catalog reads, registration and login.
@@ -117,15 +129,23 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	web := webhandler.NewHandler(books,
 		webhandler.WithAccounts(users),
 		webhandler.WithEditorsOnly(o.requireAuthForWrites),
+		webhandler.WithLoginLimiter(loginLimiter),
 	)
 	registerWebRoutes(router, web)
 	return router
 }
 
 // newBaseRouter sets up middleware, JSON 404/405 answers, /health and Swagger.
-func newBaseRouter() *gin.Engine {
+// trustedProxies may report the client address in X-Forwarded-For; gin trusts every
+// proxy by default, so an empty list must be set explicitly.
+func newBaseRouter(trustedProxies []string) *gin.Engine {
 	router := gin.New()
 	router.HandleMethodNotAllowed = true
+	if err := router.SetTrustedProxies(trustedProxies); err != nil {
+		// config.Load validates TRUSTED_PROXIES; trusting no proxy is the safe fallback.
+		log.Printf("warning: invalid trusted proxies %v: %v; trusting none", trustedProxies, err)
+		_ = router.SetTrustedProxies(nil)
+	}
 	router.Use(middleware.Logger(), middleware.Recovery(), middleware.CORS())
 
 	router.NoRoute(func(c *gin.Context) {
@@ -179,6 +199,8 @@ func registerWebRoutes(router *gin.Engine, h *webhandler.Handler) {
 	pages.GET("/login", wrap(h.LoginPage))
 	pages.POST("/login", wrap(h.Login))
 	pages.POST("/logout", wrap(h.Logout))
+	pages.GET("/register", wrap(h.RegisterPage))
+	pages.POST("/register", wrap(h.Register))
 
 	pages.GET("/books/new", wrap(h.RequireEditor(h.NewBookPage)))
 	pages.GET("/books/:id/edit", wrap(h.RequireEditor(h.EditBookPage)))
@@ -204,13 +226,15 @@ func crossOriginGuard() gin.HandlerFunc {
 	}
 }
 
-// wrap adapts a net/http handler to gin and copies the gin path parameters into
-// r.PathValue, so the web handlers stay plain net/http code.
+// wrap adapts a net/http handler to gin. It copies the gin path parameters into
+// r.PathValue and the client address (resolved with the trusted proxies) into the
+// request context, so the web handlers stay plain net/http code.
 func wrap(fn http.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		for _, param := range c.Params {
 			c.Request.SetPathValue(param.Key, param.Value)
 		}
-		fn(c.Writer, c.Request)
+		req := c.Request.WithContext(webhandler.WithClientIP(c.Request.Context(), c.ClientIP()))
+		fn(c.Writer, req)
 	}
 }

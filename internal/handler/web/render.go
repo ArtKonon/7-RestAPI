@@ -11,6 +11,7 @@ import (
 
 	"github.com/a-h/templ"
 
+	"libratrack/internal/ratelimit"
 	"libratrack/internal/repository"
 	pages "libratrack/web/templates/pages"
 )
@@ -22,6 +23,8 @@ type Handler struct {
 	accounts Accounts
 	// editorsOnly lets only librarians and admins change the catalog.
 	editorsOnly bool
+	// limiter throttles failed sign-ins; nil turns throttling off.
+	limiter *ratelimit.LoginLimiter
 }
 
 // Option configures a Handler.
@@ -36,6 +39,12 @@ func WithAccounts(accounts Accounts) Option {
 // Without it every visitor may change it.
 func WithEditorsOnly(enabled bool) Option {
 	return func(h *Handler) { h.editorsOnly = enabled }
+}
+
+// WithLoginLimiter throttles failed sign-ins. Share one limiter with the API login, so
+// both entry points count the same failures.
+func WithLoginLimiter(limiter *ratelimit.LoginLimiter) Option {
+	return func(h *Handler) { h.limiter = limiter }
 }
 
 // NewHandler returns a Handler that reads and writes books through repo.

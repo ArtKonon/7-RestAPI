@@ -45,21 +45,21 @@ templ BookFormFields(form BookForm) {
 	<div class="field-group">
 		<div class="field">
 			<label for="title">Title</label>
-			<input id="title" name="title" type="text" value={ form.Title } required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')"/>
+			<input id="title" name="title" type="text" value={ form.Title } required/>
 		</div>
 		<div class="field">
 			<label for="isbn">ISBN</label>
-			<input id="isbn" name="isbn" type="text" value={ form.ISBN } required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')"/>
+			<input id="isbn" name="isbn" type="text" value={ form.ISBN } required/>
 		</div>
 	</div>
 	<div class="field-group">
 		<div class="field">
 			<label for="author">Author</label>
-			<input id="author" name="author" type="text" value={ form.Author } placeholder="Separate several authors with commas" required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')"/>
+			<input id="author" name="author" type="text" value={ form.Author } placeholder="Separate several authors with commas" required/>
 		</div>
 		<div class="field">
 			<label for="category">Category</label>
-			<input id="category" name="category" type="text" value={ form.Category } required oninvalid="this.setCustomValidity('Please fill out this field.')" oninput="this.setCustomValidity('')"/>
+			<input id="category" name="category" type="text" value={ form.Category } required/>
 		</div>
 	</div>
 	<div class="field-group">

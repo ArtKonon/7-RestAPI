@@ -1,0 +1,73 @@
+package pages
+
+import (
+	"net/url"
+
+	layout "libratrack/web/templates"
+	"libratrack/web/templates/partials"
+)
+
+// RegisterForm is the state of the registration form. It never holds the passwords.
+type RegisterForm struct {
+	Email string
+	// Next is the local path to open after the account is created.
+	Next  string
+	Error string
+}
+
+templ RegisterPage(form RegisterForm, viewer partials.Viewer) {
+	@layout.Base("Create account", RegisterContent(form, viewer))
+}
+
+templ RegisterContent(form RegisterForm, viewer partials.Viewer) {
+	<main class="container">
+		@partials.MainNav("register", viewer)
+		<header class="page-header">
+			<div class="eyebrow">Account</div>
+			<h1>Create account</h1>
+			<p class="muted-text">A new account is a reader account. An administrator gives the librarian role to library staff.</p>
+		</header>
+		if !viewer.SignInEnabled {
+			@partials.ErrorState("Registration is not available: this catalog runs without user accounts.")
+		} else if viewer.SignedIn() {
+			<p class="welcome-text">You are signed in as { viewer.Email } ({ viewer.Role }). Sign out to create another account.</p>
+		} else {
+			if form.Error != "" {
+				@partials.ErrorState(form.Error)
+			}
+			<form class="book-form" method="post" action="/register">
+				<input type="hidden" name="next" value={ form.Next }/>
+				<div class="field-group">
+					<div class="field">
+						<label for="email">Email</label>
+						<input id="email" name="email" type="email" autocomplete="email" value={ form.Email } required/>
+					</div>
+				</div>
+				<div class="field-group">
+					<div class="field">
+						<label for="password">Password</label>
+						<input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required aria-describedby="password-hint"/>
+						<small id="password-hint" class="field-hint">At least 8 characters.</small>
+					</div>
+					<div class="field">
+						<label for="password_confirm">Repeat password</label>
+						<input id="password_confirm" name="password_confirm" type="password" autocomplete="new-password" required data-match="password" data-match-message="The passwords do not match."/>
+					</div>
+				</div>
+				<div class="form-actions left">
+					<button class="button primary" type="submit">Create account</button>
+				</div>
+			</form>
+			<p class="muted-text">Already have an account? <a href={ withNext("/login", form.Next) }>Sign in</a>.</p>
+		}
+	</main>
+}
+
+// withNext adds the local path next to an account page link, so the visitor returns
+// to the page they came from.
+func withNext(path, next string) string {
+	if next == "" {
+		return path
+	}
+	return path + "?next=" + url.QueryEscape(next)
+}

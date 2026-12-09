@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -20,9 +21,17 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// run starts the server and blocks until it stops. Returning an error instead of
+// calling log.Fatal lets the deferred calls close the database pool.
+func run() error {
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("configuration: %v", err)
+		return fmt.Errorf("configuration: %w", err)
 	}
 	gin.SetMode(cfg.GinMode)
 
@@ -31,15 +40,15 @@ func main() {
 	}
 
 	if err := repository.RunMigrations(cfg.DatabaseURL, cfg.MigrationsPath); err != nil {
-		log.Fatalf("run migrations: %v", err)
+		return fmt.Errorf("run migrations: %w", err)
 	}
 	db, err := repository.NewDB(cfg.DatabaseURL, cfg.DBLogLevel)
 	if err != nil {
-		log.Fatalf("connect to database: %v", err)
+		return fmt.Errorf("connect to database: %w", err)
 	}
 	sqlDB, err := db.DB()
 	if err != nil {
-		log.Fatalf("connect to database: %v", err)
+		return fmt.Errorf("connect to database: %w", err)
 	}
 	defer sqlDB.Close()
 
@@ -47,15 +56,19 @@ func main() {
 	defer stop()
 
 	if cfg.AdminEmail != "" {
-		if err := app.EnsureAdmin(ctx, repository.NewUserRepository(db), cfg.AdminEmail, cfg.AdminPassword); err != nil {
-			log.Fatalf("ensure admin account: %v", err)
+		err := app.EnsureAdmin(ctx, repository.NewUserRepository(db), cfg.AdminEmail, cfg.AdminPassword)
+		if err != nil {
+			return fmt.Errorf("ensure admin account: %w", err)
 		}
 		log.Printf("admin account %s is ready", cfg.AdminEmail)
 	}
 
 	server := &http.Server{
-		Addr:              ":" + cfg.Port,
-		Handler:           app.NewRouterWithDB(db, app.WithAuthForWrites(cfg.RequireAuthForWrites)),
+		Addr: ":" + cfg.Port,
+		Handler: app.NewRouterWithDB(db,
+			app.WithAuthForWrites(cfg.RequireAuthForWrites),
+			app.WithTrustedProxies(cfg.TrustedProxies),
+		),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -71,14 +84,16 @@ func main() {
 	select {
 	case err := <-serverErr:
 		if !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("server: %v", err)
+			return fmt.Errorf("server: %w", err)
 		}
+		return nil
 	case <-ctx.Done():
 		log.Println("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
-			log.Printf("shutdown: %v", err)
+			return fmt.Errorf("shutdown: %w", err)
 		}
+		return nil
 	}
 }

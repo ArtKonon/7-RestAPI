@@ -21,6 +21,7 @@ const (
 	CodeDuplicateEmail    = "duplicate_email"
 	CodeUnauthorized      = "unauthorized"
 	CodeForbidden         = "forbidden"
+	CodeTooManyRequests   = "too_many_requests"
 	CodeInternal          = "internal_server_error"
 )
 

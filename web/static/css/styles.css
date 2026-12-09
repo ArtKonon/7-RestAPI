@@ -226,6 +226,11 @@ code {
   font-weight: 600;
 }
 
+.field-hint {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
 .field-block {
   margin-top: 1rem;
 }

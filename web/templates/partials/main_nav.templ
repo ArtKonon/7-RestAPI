@@ -28,7 +28,10 @@ templ MainNav(active string, viewer Viewer) {
 				<button class="button small secondary" type="submit">Sign out</button>
 			</form>
 		} else if viewer.SignInEnabled {
-			<a href="/login" class={ navClass(active, "login") }>Sign in</a>
+			<div class="nav-links">
+				<a href="/login" class={ navClass(active, "login") }>Sign in</a>
+				<a href="/register" class={ navClass(active, "register") }>Create account</a>
+			</div>
 		}
 	</nav>
 }

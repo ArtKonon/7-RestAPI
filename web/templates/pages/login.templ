@@ -21,7 +21,7 @@ templ LoginContent(form LoginForm, viewer partials.Viewer) {
 	<main class="container">
 		@partials.MainNav("login", viewer)
 		<header class="page-header">
-			<div class="eyebrow">Staff</div>
+			<div class="eyebrow">Account</div>
 			<h1>Sign in</h1>
 			<p class="muted-text">Librarians and administrators sign in to change the catalog. Reading the catalog needs no account.</p>
 		</header>
@@ -52,6 +52,7 @@ templ LoginContent(form LoginForm, viewer partials.Viewer) {
 					<button class="button primary" type="submit">Sign in</button>
 				</div>
 			</form>
+			<p class="muted-text">No account yet? <a href={ withNext("/register", form.Next) }>Create an account</a>.</p>
 		}
 	</main>
 }

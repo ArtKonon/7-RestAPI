@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"log"
+	"math"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,11 +19,12 @@ import (
 	"libratrack/web/templates/partials"
 )
 
-// Accounts is what sign-in needs from the user store; repository.UserRepository
-// satisfies it.
+// Accounts is what sign-in and registration need from the user store;
+// repository.UserRepository satisfies it.
 type Accounts interface {
 	GetByEmail(ctx context.Context, email string) (model.User, error)
 	GetByID(ctx context.Context, id int) (model.User, error)
+	Create(ctx context.Context, user *model.User) error
 }
 
 const (
@@ -32,9 +36,28 @@ const (
 	defaultNext = "/books"
 )
 
-var errInvalidCredentials = errors.New("invalid email or password")
+type (
+	viewerKey   struct{}
+	clientIPKey struct{}
+)
 
-type viewerKey struct{}
+// WithClientIP stores the client address in ctx. The router sets it, because only the
+// router knows which proxies are trusted to report the real address.
+func WithClientIP(ctx context.Context, ip string) context.Context {
+	return context.WithValue(ctx, clientIPKey{}, ip)
+}
+
+// clientIP returns the address stored by WithClientIP, or the peer address.
+func clientIP(r *http.Request) string {
+	if ip, ok := r.Context().Value(clientIPKey{}).(string); ok && ip != "" {
+		return ip
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
 
 // viewer returns who sends the request. The session cookie holds a signed token with
 // the user id; the role is read from the database on every request, so a changed or
@@ -111,7 +134,8 @@ func (h *Handler) LoginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // Login handles POST /login. Unknown emails and wrong passwords get the same answer
-// in the same time, so the form does not reveal which emails have accounts.
+// in the same time, so the form does not reveal which emails have accounts. Too many
+// failures from one client get 429 with Retry-After.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	if h.accounts == nil {
 		http.NotFound(w, r)
@@ -126,8 +150,22 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		Next:  safeNext(r.FormValue("next")),
 	}
 
-	user, err := h.authenticate(r.Context(), form.Email, r.FormValue("password"))
-	if errors.Is(err, errInvalidCredentials) {
+	ip := clientIP(r)
+	if h.limiter != nil {
+		if ok, wait := h.limiter.Allow(ip, form.Email); !ok {
+			minutes := int(math.Ceil(wait.Minutes()))
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+			form.Error = "Too many failed sign-in attempts. Try again in " + strconv.Itoa(minutes) + " min."
+			h.renderLogin(w, r, form, http.StatusTooManyRequests)
+			return
+		}
+	}
+
+	user, err := auth.Authenticate(r.Context(), h.accounts, form.Email, r.FormValue("password"))
+	if errors.Is(err, auth.ErrInvalidCredentials) {
+		if h.limiter != nil {
+			h.limiter.Failed(ip, form.Email)
+		}
 		form.Error = "Invalid email or password."
 		h.renderLogin(w, r, form, http.StatusUnauthorized)
 		return
@@ -136,14 +174,20 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
+	if h.limiter != nil {
+		h.limiter.Succeeded(ip, form.Email)
+	}
+	h.startSession(w, r, user, form.Next)
+}
+
+// startSession signs user in and opens next, or defaultNext when next is empty.
+func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, user model.User, next string) {
 	token, err := auth.GenerateToken(user.ID, user.Role, sessionTTL)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-
 	setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
-	next := form.Next
 	if next == "" {
 		next = defaultNext
 	}
@@ -155,26 +199,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	setSessionCookie(w, r, "", -1)
 	http.Redirect(w, r, defaultNext, http.StatusSeeOther)
-}
-
-func (h *Handler) authenticate(ctx context.Context, email, password string) (model.User, error) {
-	normalized, err := auth.NormalizeEmail(email)
-	if err != nil {
-		auth.CompareWithDummy(password)
-		return model.User{}, errInvalidCredentials
-	}
-	user, err := h.accounts.GetByEmail(ctx, normalized)
-	if errors.Is(err, repository.ErrNotFound) {
-		auth.CompareWithDummy(password)
-		return model.User{}, errInvalidCredentials
-	}
-	if err != nil {
-		return model.User{}, err
-	}
-	if auth.ComparePassword(password, user.PasswordHash) != nil {
-		return model.User{}, errInvalidCredentials
-	}
-	return user, nil
 }
 
 func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, form pages.LoginForm, status int) {
