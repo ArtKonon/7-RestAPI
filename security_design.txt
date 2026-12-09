@@ -1,42 +1,103 @@
 LibraTrack Security Design
 
+This file describes the access rules of the server started with `go run ./cmd/api`.
+Known gaps and their status are in security_audit.md.
+
 Roles
-- reader: basic user; can view library catalog and access own loans.
-- librarian: can create and update books, create/return loans.
-- admin: full administrative access; can read all users and change user roles.
+- visitor (no account): reads the catalog.
+- reader: a visitor's rights plus own loans. Every new account is a reader.
+- librarian: changes the catalog (books, copies, categories, authors), lends and
+  takes back copies.
+- admin: a librarian's rights plus the list of accounts and role changes.
+- The first admin comes from ADMIN_EMAIL (and ADMIN_PASSWORD) at startup. Only an
+  admin gives another role, through PUT /api/v1/users/{id}/role.
 
-Access Matrix
-Public routes
-- POST /api/v1/auth/register
-- POST /api/v1/auth/login
-- GET /api/v1/books
-- GET /api/v1/books/:id
+API access matrix (/api/v1)
+Public
+- GET  /books, /books/{id}, /books/{id}/copies, /books/{id}/availability
+- GET  /categories, /categories/{id}, /authors, /authors/{id}
+- POST /auth/register, /auth/login
 
-Protected routes (any authenticated user)
-- GET /api/v1/me/loans
+Catalog writes: librarian or admin (REQUIRE_AUTH_FOR_WRITES=true, the default)
+- POST   /books, /books/{id}/copies, /categories, /authors
+- PUT    /books/{id}
+- DELETE /books/{id}
+- With REQUIRE_AUTH_FOR_WRITES=false these routes are public. Use it only for demos
+  and the course smoke test; the server logs a warning at startup.
 
-Staff routes (librarian or admin)
-- POST /api/v1/books
-- PUT /api/v1/books/:id
-- POST /api/v1/loans
-- POST /api/v1/loans/:id/return
+Any signed-in account
+- GET  /me/loans
 
-Admin routes
-- GET /api/v1/users
-- PUT /api/v1/users/:id/role
+Librarian or admin (always)
+- POST /loans, /loans/{id}/return
+
+Admin only
+- GET  /users
+- PUT  /users/{id}/role
+
+Web access matrix
+Public
+- GET  /, /clock, /books, /authors, /login, /register, /static/*, /swagger/*
+- POST /login, /register, /logout
+
+Librarian or admin (REQUIRE_AUTH_FOR_WRITES=true, the default)
+- GET    /books/new, /books/{id}/edit, /authors/{name}/edit
+- POST   /books, /books/{id}, /authors/{name}
+- DELETE /books/{id}
+- A visitor without a session is sent to /login (htmx: HX-Redirect). A signed-in
+  reader gets 403.
+
+API authentication
+- POST /auth/login returns a JWT signed with HS256 by JWT_SECRET. The token holds the
+  user id, the role, iat, nbf and exp (24 hours).
+- AuthMiddleware reads "Authorization: Bearer <token>", accepts only HS256 and
+  requires exp, and stores user_id and role in the Gin context. RequireRole runs
+  after it: 401 without a valid token, 403 for a role that is not allowed.
+- The role comes from the token, so a role change takes effect at the next sign-in
+  (security_audit.md, finding 19).
+
+Web sessions
+- The sign-in form at /login sets the cookie libratrack_session: a JWT like the API
+  token, valid for 12 hours. Registration at /register signs the new reader in.
+- Cookie flags: HttpOnly, SameSite=Lax, Path=/, Secure when the request came over
+  HTTPS (directly or with X-Forwarded-Proto: https).
+- The role is read from the database on every request, so a role change or a removed
+  account takes effect at once.
+- Sign-out is a POST that deletes the cookie.
+
+Request forgery and redirects
+- Every web route goes through http.CrossOriginProtection: a cross-site POST, PUT or
+  DELETE (by Sec-Fetch-Site or Origin) gets 403. Safe methods always pass.
+- The JSON API is not checked this way: it needs a bearer token, which a browser
+  does not add by itself.
+- The "next" parameter of /login and /register accepts only a local path.
+
+Passwords and sign-in
+- Passwords are 8 to 72 bytes, stored as bcrypt hashes, never trimmed.
+- Emails are checked with net/mail and stored in lower case.
+- An unknown email and a wrong password get the same answer in the same time (a
+  bcrypt comparison with a dummy hash runs for an unknown email).
+- Failed sign-ins are limited per client address: 5 for one email and 20 in all
+  within 15 minutes; then 429 with Retry-After. The API and the web form share the
+  counters. A successful sign-in resets the counter of that email.
+- The client address is the peer address. X-Forwarded-For counts only from proxies
+  listed in TRUSTED_PROXIES.
 
 DTO and mass-assignment controls
-- RegisterRequest only allows email and password.
-- UpdateProfileRequest only allows editable user fields.
-- PasswordHash is tagged with json:"-" so it is never serialized to clients.
+- RegisterRequest and LoginRequest hold only email and password; a role in the body
+  is ignored.
+- PasswordHash has json:"-", and responses use a type with id, email and role only.
+- Book, copy, category and author writes decode into request types, not into the
+  database models.
 
-Authentication and authorization rules
-- Use bcrypt to hash passwords before storing them.
-- Issue JWTs signed with HS256 using the secret loaded from JWT_SECRET.
-- Validate Authorization: Bearer <token> in AuthMiddleware.
-- Store user_id and role in Gin context for RBAC checks.
-- Abort explicitly with c.AbortWithStatusJSON() on every auth or authorization failure.
+Secrets and configuration
+- JWT_SECRET is required and must be at least 32 bytes; the server does not start
+  otherwise. It signs API tokens and web sessions.
+- Secrets come only from the environment; .env is ignored by git, .env.example holds
+  no secret values.
 
-Logging guidance
-- Request logging should never print raw request bodies containing password values.
-- In practice, Gin logger avoids serializing bodies; password data should be omitted from any structured logs.
+Logging and errors
+- The request log holds method, path, status, latency, client address and user agent.
+  Request bodies, and so passwords, are never logged.
+- A panic gives a generic 500; the details go only to the log.
+- Errors use one JSON envelope and never contain driver messages or stack traces.

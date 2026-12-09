@@ -1,163 +1,225 @@
-# Домашнє завдання: REST API на Go
+# LibraTrack
 
-Ви реалізуєте REST API для **власної сутності** (ваш варіант). Усі варіанти мають **однаковий контракт**,
-тому правильність перевіряється автоматичними тестами. Ви пишете сервіс самі (з ШІ-помічником чи без),
-але маєте розуміти кожен рядок свого коду: це перевіряється на захисті.
+LibraTrack is a library catalog service in Go. It has a JSON REST API for books,
+authors, categories, copies, loans and accounts, and a server-rendered web UI
+(templ + htmx) to browse and edit the catalog. Data lives in PostgreSQL; the schema
+comes only from SQL migrations.
 
-## 1. Як почати
+The project started as a course assignment. The assignment text is kept unchanged in
+[docs/assignment.md](docs/assignment.md); [Course contract](#course-contract) explains
+how the two fit together.
 
-1. Створіть свій репозиторій із цього шаблону (кнопка **Use this template** або посилання від викладача).
-2. Відкрийте файл `VARIANT` і запишіть назву **вашого варіанта** (див. таблицю нижче), наприклад `movies`.
-3. Запустіть `go test ./...`. Усі тести спочатку **червоні**, це нормально: ви рухаєтеся до зеленого.
-4. Реалізуйте `NewRouter()` у `internal/app/app.go` й усе, що потрібно для нього.
-5. Після кожного `git push` GitHub Actions запускає перевірку й показує бали на сторінці запуску (розділ *Summary*).
+## Features
 
-> Тести звертаються до вашого API **лише** через `app.NewRouter() http.Handler`. Структуру решти коду, роутер
-> (`net/http`, `gin`, `chi`...) і бібліотеки обираєте ви. Файли `*_test.go`, `scripts/` і `.github/workflows/ci.yml`
-> **не змінюйте**: під час оцінювання використовуються оригінальні версії.
+- **Catalog API:** books with a category, several authors, a status and a price;
+  copies and their availability; categories; authors.
+- **Accounts and roles:** `reader`, `librarian`, `admin`. JWT bearer tokens for the
+  API, a session cookie for the web UI.
+- **Loans:** librarians lend and take back copies; readers see their own loans.
+- **Web UI:** book list with live search, author index, create, edit and delete books,
+  rename authors, sign in, create an account.
+- **API reference:** OpenAPI 3 specification with Swagger UI at `/swagger/index.html`.
+- **Secure defaults:** only librarians and admins change the catalog, and the server
+  does not start without a strong `JWT_SECRET`.
 
-## 2. Варіанти
+## Quick start
 
-Кожна сутність має **4 обов'язкові рядкові поля**, **одне необов'язкове ціле** і **одне необов'язкове текстове** поле.
-Четверте обов'язкове поле є полем **фільтра**.
+Requirements: Go 1.26 or later and Docker.
 
-| Варіант (`VARIANT`) | Ресурс у URL | Обов'язкові поля (4-те це фільтр) | Необов'язкове ціле | Необов'язковий текст |
-|---|---|---|---|---|
-| `books` | `books` | `title`, `isbn`, `author`, `category` | `published_year` | `description` |
-| `movies` | `movies` | `title`, `director`, `country`, `genre` | `release_year` | `synopsis` |
-| `tasks` | `tasks` | `title`, `assignee`, `project`, `status` | `priority` | `notes` |
-| `recipes` | `recipes` | `name`, `author`, `difficulty`, `cuisine` | `cook_minutes` | `instructions` |
-| `devices` | `devices` | `name`, `serial`, `manufacturer`, `type` | `warranty_months` | `comment` |
-| `courses` | `courses` | `title`, `teacher`, `level`, `subject` | `hours` | `program` |
-| `albums` | `albums` | `title`, `artist`, `label`, `genre` | `release_year` | `notes` |
-| `pets` | `pets` | `name`, `owner`, `breed`, `species` | `age` | `notes` |
+```sh
+docker compose up -d          # PostgreSQL 16 on localhost:5432
+cp .env.example .env          # then set JWT_SECRET, ADMIN_EMAIL and ADMIN_PASSWORD
+go run ./cmd/api              # run from the project root: the server reads ./.env
+```
 
-Нижче в прикладах використано варіант `books`. Підставте своє.
+Variables already set in the environment take priority over `.env`. Without a
+`.env` file the server reads the environment only.
 
-## 3. Контракт API
+At startup the server applies the migrations (they include demo data), creates or
+promotes the admin account from `ADMIN_EMAIL` and `ADMIN_PASSWORD`, and listens on
+`PORT`.
 
-Усі відповіді (крім `204`) мають `Content-Type: application/json`. Ключі JSON пишуться в `snake_case`.
+- Web UI: <http://localhost:8080/>
+- Swagger UI: <http://localhost:8080/swagger/index.html>
+- Health check: <http://localhost:8080/health>
 
-| Метод і шлях | Успіх | Помилки |
+An API session (needs `jq`):
+
+```sh
+TOKEN=$(curl -s localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"your-admin-password"}' | jq -r .token)
+
+curl -s localhost:8080/api/v1/books -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"The Go Programming Language","isbn":"9780134190440","category_id":1,"author_ids":[1]}'
+```
+
+## Configuration
+
+| Variable | Default | Meaning |
 |---|---|---|
-| `GET /health` | `200` `{"status":"ok"}` | |
-| `POST /api/v1/books` | `201` + створений ресурс | `422` |
-| `GET /api/v1/books` | `200` + масив | `400` (`invalid_pagination`) |
-| `GET /api/v1/books/{id}` | `200` + ресурс | `400` (`invalid_id`), `404` |
-| `PUT /api/v1/books/{id}` | `200` + збережений ресурс | `400`, `422`, `404` |
-| `DELETE /api/v1/books/{id}` | `204` без тіла | `400`, `404` |
+| `DATABASE_URL` | `postgres://libratrack:libratrack@localhost:5432/libratrack?sslmode=disable` | PostgreSQL connection; the default matches `docker-compose.yml`. |
+| `PORT` | `8080` | HTTP port. |
+| `MIGRATIONS_PATH` | `migrations` | Directory with the SQL migrations. |
+| `JWT_SECRET` | none, **required** | Signs API tokens and web sessions. At least 32 bytes: `openssl rand -hex 32`. |
+| `REQUIRE_AUTH_FOR_WRITES` | `true` | `true`: only librarians and admins change the catalog, in the API and in the web UI. `false`: anyone can; use it only for demos and the course checks (the server logs a warning). |
+| `ADMIN_EMAIL` | empty | This account becomes `admin` at startup. |
+| `ADMIN_PASSWORD` | empty | With `ADMIN_EMAIL`: creates the account if it does not exist (8 to 72 bytes). An existing account keeps its password. |
+| `TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDRs of reverse proxies that may set `X-Forwarded-For`. Empty: the peer address is the client address. |
+| `DB_LOG_LEVEL` | `info` | `silent`, `error`, `warn` or `info`; `info` logs every SQL query. |
+| `GIN_MODE` | `release` | `debug`, `test` or `release`. |
 
-Невідомий маршрут дає `404`, непідтримуваний метод (наприклад `PATCH`) дає будь-який `4xx`.
+An invalid value stops the server with a clear message, for example a short
+`JWT_SECRET` or a `TRUSTED_PROXIES` entry that is not an IP or CIDR.
 
-### Ресурс
+## Accounts and roles
 
-```json
-{
-  "id": 1,
-  "title": "The Go Programming Language",
-  "isbn": "9780134190440",
-  "author": "Donovan, Kernighan",
-  "category": "programming",
-  "published_year": 2015,
-  "description": null,
-  "created_at": "2026-10-05T12:00:00.123456Z",
-  "updated_at": "2026-10-05T12:00:00.123456Z"
-}
-```
-
-- `id`: додатне ціле, починається з `1`, зростає на 1, **ніколи не використовується повторно** після видалення.
-- Необов'язкові поля **завжди присутні** у відповіді, `null`, якщо не були задані.
-- `created_at` і `updated_at`: час у форматі RFC 3339. Створення виставляє обидва. `PUT` змінює лише `updated_at`.
-
-### Валідація (`422`, код `validation_error`)
-
-- Обов'язкове поле відсутнє, `null`, не рядок, порожнє або складається лише з пробілів.
-- Необов'язкове поле має хибний тип (рядок замість числа, дробове число замість цілого, число замість тексту).
-- Тіло запиту не є коректним JSON-об'єктом (зіпсований JSON, порожнє тіло, масив).
-
-### Ідентифікатор
-
-`{id}` має бути цілим числом від `0` до `4294967295` (`uint32`). Інакше (`abc`, `-1`, `1.5`, завелике число)
-це `400` з кодом `invalid_id`. Коректний, але неіснуючий `id` це `404` з кодом `not_found`.
-Для `PUT` порядок перевірок такий: **спочатку `id` (400), потім тіло (422), потім існування (404)**.
-
-### `PUT`: повна заміна
-
-Тіло такого ж формату, як при створенні. Обов'язкові поля замінюються, **необов'язкові, яких немає в тілі, стають
-`null`**. Відповідь містить збережений ресурс (з тим самим `id` і `created_at`). Запит, відхилений валідацією,
-нічого не змінює.
-
-### Список
-
-`GET /api/v1/books?page=1&limit=10&category=programming`
-
-- Порожня колекція повертається як `[]`, а не `null`.
-- Порядок: за `id` за зростанням, **завжди однаковий**.
-- `page` (за замовчуванням `1`) і `limit` (за замовчуванням `10`) мають бути цілими числами `>= 1`, інакше
-  `400` з кодом `invalid_pagination`. Якщо `limit > 100`, використовується `100`. Сторінка за межами даних дає `[]`.
-- Фільтр: параметр запиту має **ту саму назву, що й четверте обов'язкове поле** (`category`, `genre`, `status`...).
-  Збіг точний і чутливий до регістру. Порожнє значення (`?category=`) означає «без фільтра».
-  Фільтр працює разом із пагінацією.
-- Дуже великі значення (`page=9223372036854775807`) не повинні призводити до паніки чи `500`.
-
-### Формат помилки
-
-```json
-{ "error": { "code": "not_found", "message": "Book not found" } }
-```
-
-Коди: `invalid_id`, `invalid_pagination`, `validation_error`, `not_found`, `internal_server_error`.
-`message` це непорожній рядок. Відповідь **не повинна розкривати внутрішні деталі** (текст паніки, stack trace,
-імена файлів). Паніка в обробнику перетворюється на `500` з кодом `internal_server_error`, а подробиці йдуть у лог.
-
-### CORS, конкурентність, стан
-
-- Кожна відповідь має заголовок `Access-Control-Allow-Origin`. Запит `OPTIONS` дає `204` із
-  `Access-Control-Allow-Methods` (зі списком методів, зокрема `POST`).
-- Сервіс безпечний для паралельних запитів (перевіряється з `go test -race`).
-- Кожен виклик `NewRouter()` створює **нове порожнє сховище** (без глобальних змінних зі станом).
-
-## 4. Етапи (рекомендований порядок)
-
-| Етап | Тести | Що робимо |
-|---|---|---|
-| 1 | `TestStage1_*` | каркас, `/health`, створення й отримання одного ресурсу |
-| 2 | `TestStage2_*` | валідація й помилки (`400`, `404`, `422`) |
-| 3 | `TestStage3_*` | `PUT`, `DELETE`, ідентифікатори, час |
-| 4 | `TestStage4_*` | список, сортування, пагінація, фільтр |
-| 5 | `TestStage5_*` | CORS і конкурентність |
-
-Запуск одного етапу: `go test ./internal/app -run TestStage2 -v`. Повна перевірка: `go test -race ./...`.
-Окрім видимих тестів, є **приховані** (граничні випадки з цього опису), які запускає викладач.
-
-## 5. Рекомендована структура
-
-```
-cmd/api/main.go              запуск сервера (готовий)
-internal/app/app.go          NewRouter(): збирає все докупи
-internal/model/              структури ресурсу і запитів
-internal/repository/         інтерфейс сховища + реалізація в пам'яті (з мʼютексом!)
-internal/handler/            HTTP-обробники
-internal/middleware/         логування, відновлення після паніки, CORS
-```
-
-Типові помилки, на які варто звернути увагу (їх регулярно допускає згенерований код): випадковий порядок
-елементів при обході `map`, повернення вказівників на внутрішні об'єкти сховища (гонка даних), `panic` при від'ємних
-межах зрізу в пагінації, відсутній час створення, відповідь `PUT` без `id`, розкриття тексту паніки клієнту.
-
-## 6. Оцінювання (100 балів)
-
-| Частина | Бали |
+| Role | Can |
 |---|---|
-| Видимі автотести (етапи 1-5) | 40 |
-| Приховані автотести | 20 |
-| `gofmt` і `go vet` без зауважень | 5 |
-| Якість коду: шари, інтерфейс сховища, README, Swagger, історія комітів | 15 |
-| Захист (пояснити код, змінити вимогу наживо) | 20 |
+| visitor, no account | read the catalog |
+| `reader` | read the catalog and see own loans (`GET /api/v1/me/loans`) |
+| `librarian` | also change the catalog, lend and take back copies |
+| `admin` | also list accounts and change roles |
 
-Автоматична перевірка у вашому репозиторії показує видимі тести та `gofmt`/`vet` (до 45 балів).
+- Anyone can create a reader account: the web page `/register` or
+  `POST /api/v1/auth/register`.
+- The first admin comes from `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
+- An admin gives the librarian role through the API:
+  `PUT /api/v1/users/{id}/role` with `{"role":"librarian"}`. There is no web page for
+  this yet.
 
-## 7. Здача
+## API
 
-Репозиторій із коректним `VARIANT`, зеленим CI і короткою секцією в цьому README: як запустити, що реалізовано,
-які рішення ви прийняли. Дедлайн і форма захисту: за вказівкою викладача.
+The full reference is the Swagger UI at `/swagger/index.html`; its source is
+[swagger/openapi.yaml](swagger/openapi.yaml).
+
+| Area | Endpoints | Access |
+|---|---|---|
+| Health | `GET /health` | public |
+| Books | `GET /api/v1/books`, `GET /api/v1/books/{id}` | public |
+| | `POST /api/v1/books`, `PUT /api/v1/books/{id}`, `DELETE /api/v1/books/{id}` | librarian, admin |
+| Copies | `GET /api/v1/books/{id}/copies`, `GET /api/v1/books/{id}/availability` | public |
+| | `POST /api/v1/books/{id}/copies` | librarian, admin |
+| Categories, authors | `GET /api/v1/categories`, `GET /api/v1/categories/{id}`, `GET /api/v1/authors`, `GET /api/v1/authors/{id}` | public |
+| | `POST /api/v1/categories`, `POST /api/v1/authors` | librarian, admin |
+| Accounts | `POST /api/v1/auth/register`, `POST /api/v1/auth/login` | public |
+| Loans | `GET /api/v1/me/loans` | any account |
+| | `POST /api/v1/loans`, `POST /api/v1/loans/{id}/return` | librarian, admin |
+| Users | `GET /api/v1/users`, `PUT /api/v1/users/{id}/role` | admin |
+
+Common rules:
+
+- Every response except `204` is JSON. Errors use one envelope:
+  `{"error":{"code":"not_found","message":"book not found"}}`.
+- A path id is an integer from 0 to 4294967295; anything else gives `400 invalid_id`.
+- Lists are ordered by id. `page` starts at 1; `limit` is 10 by default and at most 100.
+- An unknown route gives a JSON `404`, an unsupported method a JSON `405`.
+- Too many failed sign-ins give `429` with `Retry-After`.
+
+## Development
+
+```sh
+go test -race ./...           # unit tests, no database needed
+gofmt -l . && go vet ./...
+
+# Repository tests on PostgreSQL: use a separate database.
+docker exec libratrack-postgres createdb -U libratrack libratrack_test
+TEST_DATABASE_URL='postgres://libratrack:libratrack@localhost:5432/libratrack_test?sslmode=disable' \
+  go test -race ./...
+```
+
+- **Templates.** Edit `web/templates/**/*.templ`, then regenerate the committed
+  `*_templ.go` files:
+  `go install github.com/a-h/templ/cmd/templ@v0.3.1118 && templ generate -path web/templates`.
+- **Migrations.** Add a new numbered pair `migrations/00000N_name.up.sql` and
+  `.down.sql`; never edit a migration that is already applied. The server applies new
+  migrations at startup; the CLI works too:
+  `migrate -path migrations -database "$DATABASE_URL" up`.
+- **Database tests** run each test in a transaction that is rolled back, so they
+  leave no data behind.
+
+Project layout:
+
+```text
+cmd/api/              entry point: config, migrations, admin account, graceful shutdown
+internal/app/         routers: NewRouterWithDB (product) and NewRouter (course contract)
+internal/handler/     JSON API handlers; handler/web serves the HTML pages
+internal/repository/  PostgreSQL (GORM) and in-memory repositories, migration runner
+internal/auth/        bcrypt passwords, JWT, sign-in and registration
+internal/middleware/  logging, panic recovery, CORS, JWT authentication, roles
+internal/ratelimit/   limiter for failed sign-ins
+internal/config/      settings from the environment
+internal/model/       data types and request DTOs
+internal/apierror/    the JSON error envelope
+web/                  templ templates and static files (htmx, CSS, form messages)
+swagger/              OpenAPI specification and Swagger UI
+migrations/           SQL schema and demo data
+docs/                 assignment text and code review
+```
+
+## CI
+
+| Workflow | What it checks |
+|---|---|
+| `ci.yml` (course) | the official files match `.github/tests.sha256`; `gofmt`; `go vet`; the course autotests |
+| `theme8-check.yml` | static checks; migrations up, down and up again; `go test -race` on a real database with no skipped tests; a curl smoke test of the API; a constant number of SELECTs for `GET /api/v1/books` (no N+1) |
+
+## Course contract
+
+The course autotests call only `app.NewRouter()`. It serves the contract of
+[docs/assignment.md](docs/assignment.md), section 3: an in-memory store and flat books
+(`author` and `category` are strings, `?category=` filters the list). The product
+server (`cmd/api`) uses `app.NewRouterWithDB()` with the relational model
+(`category_id`, `author_ids`). `NewRouter()` stays as a fixture for the course tests;
+it is not part of the product.
+
+## Design decisions
+
+- **Secure by default.** `REQUIRE_AUTH_FOR_WRITES` is `true` unless set otherwise,
+  and `JWT_SECRET` is required. The theme 8 smoke test writes without a token, so its
+  workflow sets `REQUIRE_AUTH_FOR_WRITES=false` openly in the workflow file.
+- **Web sessions.** The web UI keeps a signed JWT in an HttpOnly, SameSite=Lax cookie
+  for 12 hours. The role is read from the database on every request, so a role change
+  or a removed account takes effect at once.
+- **CSRF.** Web forms are checked with Go's `http.CrossOriginProtection`, which uses
+  the `Sec-Fetch-Site` and `Origin` headers, so the forms need no tokens. The JSON API
+  uses bearer tokens and is not affected.
+- **Sign-in rate limit.** After 5 failures for one email from one address, or 20 from
+  one address, within 15 minutes, sign-in answers `429` with `Retry-After`. The API
+  and the web form share the counters.
+- **Client address.** Gin trusts every proxy by default; LibraTrack trusts none unless
+  `TRUSTED_PROXIES` names them, so a client cannot fake `X-Forwarded-For` to get
+  around the limit or to write a false address to the log.
+- **Sign-in timing.** An unknown email still runs a bcrypt comparison, so the answer
+  time does not tell which emails have accounts.
+- **Schema only through migrations.** There is no ORM auto-migration; the repository
+  tests apply the same SQL migrations as production.
+- **Errors.** Database errors become `404`, `409` or `422`; a panic becomes a generic
+  `500`, and the details go only to the log.
+- **One forced change to an official file.** The theme 8 check needs the module name
+  `libratrack`, while the course template uses `homework`. So
+  `internal/app/helpers_test.go` imports `libratrack/internal/app`. This is the only
+  difference from the original files, and `.github/tests.sha256` records it.
+- **English UI.** Browsers write their own validation messages in the language of the
+  operating system; `web/static/js/forms.js` replaces them with English text. The
+  server checks every form again.
+
+## Known limitations
+
+- The sign-in limiter keeps its counters in memory: a restart resets them, and
+  several instances do not share them. A shared store (for example Redis) is needed
+  for more than one instance.
+- Registration has no rate limit, and its answer shows whether an email is taken.
+- An API token carries the role and is valid for 24 hours. A role change or a removed
+  account takes effect for the API only at the next sign-in; there is no revocation.
+- There is no web page for account administration; roles change through the API.
+- The web book list and author index load the whole catalog; only the API paginates.
+- The pages send no security headers yet (`Content-Security-Policy`,
+  `X-Frame-Options`), so another site could show them in a frame.
+- Price is a `NUMERIC(10,2)` column but a `float64` in Go, rounded to cents.
+- Without JavaScript, browser validation messages use the language of the operating
+  system.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

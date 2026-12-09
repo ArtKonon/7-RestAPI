@@ -21,7 +21,7 @@ import (
 	webasset "libratrack/web"
 )
 
-// NewRouter returns the course-contract API (README, section 3) on a new, empty
+// NewRouter returns the course-contract API (docs/assignment.md, section 3) on a new, empty
 // in-memory store, plus the HTML catalog on the same store. Every call has its own
 // storage. The autotests use only this function.
 func NewRouter() http.Handler {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/joho/godotenv"
 
 	"libratrack/internal/app"
 	"libratrack/internal/config"
@@ -29,6 +30,12 @@ func main() {
 // run starts the server and blocks until it stops. Returning an error instead of
 // calling log.Fatal lets the deferred calls close the database pool.
 func run() error {
+	// Read .env from the working directory. Variables already set in the
+	// environment win, and a missing file is fine (for example in production).
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read .env: %w", err)
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)

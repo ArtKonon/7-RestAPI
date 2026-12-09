@@ -12,7 +12,7 @@ import (
 	"libratrack/internal/repository"
 )
 
-// FlatBookHandler serves the course contract of /api/v1/books (see README): author and
+// FlatBookHandler serves the course contract of /api/v1/books (docs/assignment.md): author and
 // category are plain strings and the list is filtered with ?category=. app.NewRouter
 // wires it to the in-memory repository.
 type FlatBookHandler struct {

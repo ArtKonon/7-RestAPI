@@ -2,32 +2,48 @@ openapi: 3.0.3
 info:
   title: Libratrack API
   version: 1.0.0
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
   description: |
     Library catalog API of the server started with `go run ./cmd/api` (PostgreSQL).
 
     * Every response except `204` is JSON. Errors use one envelope:
       `{"error": {"code": "not_found", "message": "book not found"}}`.
     * Path ids are integers from 0 to 4294967295; anything else is `400 invalid_id`.
-    * Catalog writes (books, categories, authors, copies) are public by default.
-      With `REQUIRE_AUTH_FOR_WRITES=true` they need a librarian or admin token.
+    * Sign in with `POST /api/v1/auth/login` and send the token as
+      `Authorization: Bearer <token>`. The token is valid for 24 hours.
+    * Catalog writes (books, categories, authors, copies) need a librarian or admin
+      token. With `REQUIRE_AUTH_FOR_WRITES=false` they are public (demo and course
+      checks only).
     * `app.NewRouter()` (in-memory, used by the course autotests) serves the course
       contract of `/api/v1/books` instead: plain `author` and `category` strings and
-      the `?category=` filter. See the `FlatBook` schema and the README.
+      the `?category=` filter. See the `FlatBook` schema and `docs/assignment.md`.
 servers:
   - url: /
 tags:
   - name: system
+    description: Service health.
   - name: books
+    description: The catalog. Reads are public; writes need a librarian or admin.
   - name: categories
+    description: Book categories; names are unique ignoring case.
   - name: authors
+    description: Book authors.
   - name: copies
+    description: Physical copies of a book and their availability.
   - name: auth
+    description: Registration and sign-in. Failed sign-ins are rate limited.
   - name: loans
+    description: Lending copies to readers.
   - name: users
+    description: Account administration (admin only).
 
 paths:
   /health:
     get:
+      operationId: getHealth
+      security: []
       tags: [system]
       summary: Liveness check
       responses:
@@ -42,6 +58,8 @@ paths:
 
   /api/v1/books:
     get:
+      operationId: listBooks
+      security: []
       tags: [books]
       summary: List books ordered by id
       parameters:
@@ -65,9 +83,10 @@ paths:
                 items: { $ref: "#/components/schemas/Book" }
         "400": { $ref: "#/components/responses/BadRequest" }
     post:
+      operationId: createBook
       tags: [books]
       summary: Create a book
-      security: [{}, { bearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
@@ -88,6 +107,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      operationId: getBook
+      security: []
       tags: [books]
       summary: Get a book
       responses:
@@ -99,10 +120,11 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
     put:
+      operationId: replaceBook
       tags: [books]
       summary: Replace a book
       description: Full replacement. Omitted optional fields become null; authors are replaced.
-      security: [{}, { bearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
@@ -121,9 +143,10 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Unprocessable" }
     delete:
+      operationId: deleteBook
       tags: [books]
       summary: Delete a book with its copies and author links
-      security: [{}, { bearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       responses:
         "204": { description: Deleted. }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -135,6 +158,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      operationId: listCopies
+      security: []
       tags: [copies]
       summary: List the copies of a book
       responses:
@@ -148,9 +173,10 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
     post:
+      operationId: createCopy
       tags: [copies]
       summary: Add a copy of a book
-      security: [{}, { bearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
@@ -173,6 +199,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      operationId: getAvailability
+      security: []
       tags: [copies]
       summary: Count total and available copies
       description: A copy is available when its status is `available` and it is not on loan.
@@ -187,6 +215,8 @@ paths:
 
   /api/v1/categories:
     get:
+      operationId: listCategories
+      security: []
       tags: [categories]
       summary: List categories
       responses:
@@ -198,10 +228,11 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Category" }
     post:
+      operationId: createCategory
       tags: [categories]
       summary: Create a category
       description: Names are unique ignoring case.
-      security: [{}, { bearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
@@ -226,6 +257,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      operationId: getCategory
+      security: []
       tags: [categories]
       summary: Get a category
       responses:
@@ -239,6 +272,8 @@ paths:
 
   /api/v1/authors:
     get:
+      operationId: listAuthors
+      security: []
       tags: [authors]
       summary: List authors
       responses:
@@ -250,9 +285,10 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Author" }
     post:
+      operationId: createAuthor
       tags: [authors]
       summary: Create an author
-      security: [{}, { bearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
@@ -277,6 +313,8 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      operationId: getAuthor
+      security: []
       tags: [authors]
       summary: Get an author
       responses:
@@ -290,6 +328,8 @@ paths:
 
   /api/v1/auth/register:
     post:
+      operationId: register
+      security: []
       tags: [auth]
       summary: Register a reader account
       requestBody:
@@ -311,8 +351,15 @@ paths:
 
   /api/v1/auth/login:
     post:
+      operationId: login
+      security: []
       tags: [auth]
       summary: Get a JWT (valid for 24 hours)
+      description: |
+        Failed sign-ins are counted per client address: 5 for one email and 20 in all
+        within 15 minutes. Then the server answers `429` until the window ends, even for
+        the right password. A successful sign-in resets the count for that email. The
+        web sign-in form at `/login` shares the same count.
       requestBody:
         required: true
         content:
@@ -329,13 +376,23 @@ paths:
                   token: { type: string }
                   user: { $ref: "#/components/schemas/User" }
         "401":
-          description: The same response for an unknown email and a wrong password.
+          description: The same response for an unknown email, a wrong password and a malformed body (`unauthorized`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Too many failed sign-ins from this client (`too_many_requests`).
+          headers:
+            Retry-After:
+              description: Seconds until the client may try again.
+              schema: { type: integer, minimum: 1 }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
   /api/v1/me/loans:
     get:
+      operationId: listMyLoans
       tags: [loans]
       summary: Loans of the signed-in user
       security: [{ bearerAuth: [] }]
@@ -355,6 +412,7 @@ paths:
 
   /api/v1/loans:
     post:
+      operationId: createLoan
       tags: [loans]
       summary: Lend a copy to a user (librarian or admin)
       security: [{ bearerAuth: [] }]
@@ -382,6 +440,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      operationId: returnLoan
       tags: [loans]
       summary: Return a loaned copy (librarian or admin)
       security: [{ bearerAuth: [] }]
@@ -403,6 +462,7 @@ paths:
 
   /api/v1/users:
     get:
+      operationId: listUsers
       tags: [users]
       summary: List accounts (admin)
       security: [{ bearerAuth: [] }]
@@ -421,6 +481,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     put:
+      operationId: updateUserRole
       tags: [users]
       summary: Change the role of an account (admin)
       security: [{ bearerAuth: [] }]
@@ -451,6 +512,9 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+      description: |
+        Token from `POST /api/v1/auth/login` (HS256, valid for 24 hours). The role is
+        stored in the token, so a role change takes effect at the next sign-in.
 
   parameters:
     Id:
@@ -523,6 +587,7 @@ components:
                 - conflict
                 - unauthorized
                 - forbidden
+                - too_many_requests
                 - internal_server_error
             message: { type: string }
 
