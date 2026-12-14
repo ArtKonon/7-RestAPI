@@ -24,20 +24,25 @@ how the two fit together.
 
 ## Quick start
 
-Requirements: Go 1.26 or later and Docker.
+Requirements: Docker with Compose 2.24 or later.
 
 ```sh
-docker compose up -d          # PostgreSQL 16 on localhost:5432
 cp .env.example .env          # then set JWT_SECRET, ADMIN_EMAIL and ADMIN_PASSWORD
-go run ./cmd/api              # run from the project root: the server reads ./.env
+docker compose up --build     # PostgreSQL 16 and the server on localhost:8080
 ```
 
-Variables already set in the environment take priority over `.env`. Without a
-`.env` file the server reads the environment only.
+Without `ADMIN_EMAIL` and `ADMIN_PASSWORD` the server creates no admin account: then
+nobody can give the librarian role, and with the default `REQUIRE_AUTH_FOR_WRITES=true`
+nobody can change the catalog. `ADMIN_EMAIL` alone makes an existing account admin.
 
 At startup the server applies the migrations (they include demo data), creates or
 promotes the admin account from `ADMIN_EMAIL` and `ADMIN_PASSWORD`, and listens on
 `PORT`.
+
+In Compose the server reads the settings from `.env`, but `docker-compose.yml` sets
+`DATABASE_URL` (the database host is `postgres` there) and `PORT` (it must match the
+port mapping). The data stays in the `postgres_data` volume after
+`docker compose down`; `docker compose down -v` deletes it.
 
 - Web UI: <http://localhost:8080/>
 - Swagger UI: <http://localhost:8080/swagger/index.html>
@@ -117,6 +122,18 @@ Common rules:
 - Too many failed sign-ins or registrations give `429` with `Retry-After`.
 
 ## Development
+
+Requirements: Go 1.26 or later and Docker. Run the server on the host and only
+PostgreSQL in Docker:
+
+```sh
+docker compose up -d postgres # PostgreSQL 16 on localhost:5432
+go run ./cmd/api              # run from the project root: the server reads ./.env
+```
+
+Stop the container first (`docker compose stop app`): both use port 8080. Variables
+already set in the environment take priority over `.env`. Without a `.env` file the
+server reads the environment only.
 
 ```sh
 go test -race ./...           # unit tests, no database needed
@@ -203,6 +220,9 @@ it is not part of the product.
   time does not tell which emails have accounts.
 - **Schema only through migrations.** There is no ORM auto-migration; the repository
   tests apply the same SQL migrations as production.
+- **Container image.** A static binary on distroless (no shell), run as a non-root
+  user. Templates, static files and Swagger UI are embedded in the binary, so the
+  image holds only the binary and `migrations/`.
 - **Errors.** Database errors become `404`, `409` or `422`; a panic becomes a generic
   `500`, and the details go only to the log.
 - **One forced change to an official file.** The theme 8 check needs the module name

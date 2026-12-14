@@ -1,0 +1,6 @@
+.git
+.env*
+bin/
+# local build of ./cmd/api (38 MB), ignored by git too
+/api
+.DS_Store

@@ -16,5 +16,21 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
+  app:
+    build: .
+    env_file:
+      - path: .env
+        required: false # CI runs `docker compose config` without a .env file
+    environment:
+      # These win over .env: inside the network the database host is "postgres",
+      # and the port must match the mapping below.
+      DATABASE_URL: postgres://libratrack:libratrack@postgres:5432/libratrack?sslmode=disable
+      PORT: "8080"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres_data:

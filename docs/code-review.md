@@ -14,7 +14,7 @@ _Дата анализа: 2026-12-01, коммит `f7fd4cb`._
 | §4. Производительность | пп. 1–7, 9, 10 сделаны; п. 8 нет | Страница авторов и список книг в вебе по-прежнему загружают весь каталог. API выдаёт данные постранично. |
 | §5. Миграции | сделано | `000004`: статус, цена, триггер, индексы, `NOT NULL`. `000005`: таблица `loans`. Down-миграции удаляют только свои данные. |
 | §6. Тесты | сделано | 118 тестов верхнего уровня с `TEST_DATABASE_URL`, 0 SKIP. Есть тесты на Postgres, middleware, роутер, config, вход, регистрацию и лимиты. |
-| §7. Репозиторий и DevOps | частично | Сделано: `bin/api` и `.DS_Store` удалены из git, README на английском (задание в [assignment.md](assignment.md)), полный Swagger с проверкой Redocly, `.env.example`, `docker-compose.yml`, `GIN_MODE=release`. Не сделано: `Makefile`, `Dockerfile`, workflow с `golangci-lint`. Security-документы остались в корне. |
+| §7. Репозиторий и DevOps | частично | Сделано: `bin/api` и `.DS_Store` удалены из git, README на английском (задание в [assignment.md](assignment.md)), полный Swagger с проверкой Redocly, `.env.example`, `docker-compose.yml`, `GIN_MODE=release`, multi-stage `Dockerfile` (distroless, не root) и сервис `app`: проект запускается командой `docker compose up --build`. Не сделано: `Makefile`, workflow с `golangci-lint`. Security-документы остались в корне. |
 
 Новые пункты, которых не было в отчёте (подробнее в [security_audit.md](../security_audit.md)):
 
