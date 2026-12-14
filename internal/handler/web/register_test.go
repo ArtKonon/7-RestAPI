@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"libratrack/internal/model"
+	"libratrack/internal/ratelimit"
 	"libratrack/internal/repository"
 )
 
@@ -149,5 +150,39 @@ func TestRegisterWithoutAccountsIsNotAvailable(t *testing.T) {
 	h.RegisterPage(page, httptest.NewRequest(http.MethodGet, "/register", nil))
 	if body := page.Body.String(); !strings.Contains(body, "Registration is not available") || strings.Contains(body, `action="/register"`) {
 		t.Fatalf("expected an explanation instead of the form, got: %s", body)
+	}
+}
+
+func TestRegisterIsLimitedPerAddress(t *testing.T) {
+	accounts := newAccounts(t)
+	registrations := ratelimit.NewRegistrationLimiter()
+	h := NewHandler(repository.NewInMemoryBookRepository(), WithAccounts(accounts), WithRegistrationLimiter(registrations))
+	// httptest requests come from 192.0.2.1.
+	for i := 1; i < ratelimit.RegistrationsPerIP; i++ {
+		registrations.Attempted("192.0.2.1")
+	}
+	register := func(email string) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		h.Register(res, postForm("/register", registrationForm(email, "new-password-1", "new-password-1", "")))
+		return res
+	}
+
+	// A typo does not count; the last allowed registration does.
+	if res := register("not-an-email"); res.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid email: status %d, want 422", res.Code)
+	}
+	if res := register("last@example.com"); res.Code != http.StatusSeeOther {
+		t.Fatalf("last allowed registration: status %d, body %s", res.Code, res.Body.String())
+	}
+	res := register("blocked@example.com")
+	if res.Code != http.StatusTooManyRequests || res.Header().Get("Retry-After") == "" {
+		t.Fatalf("status %d, Retry-After %q; want 429 with Retry-After", res.Code, res.Header().Get("Retry-After"))
+	}
+	body := res.Body.String()
+	if !strings.Contains(body, "Too many registration attempts from your network.") || !strings.Contains(body, `value="blocked@example.com"`) {
+		t.Fatalf("expected the message and the kept email, got: %s", body)
+	}
+	if _, err := accounts.GetByEmail(t.Context(), "blocked@example.com"); err == nil {
+		t.Fatal("a blocked registration must not create an account")
 	}
 }

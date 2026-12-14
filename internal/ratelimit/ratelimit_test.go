@@ -121,3 +121,28 @@ func TestLoginLimiter(t *testing.T) {
 		t.Fatalf("success must keep the IP counter, got %d failures", got)
 	}
 }
+
+func TestRegistrationLimiter(t *testing.T) {
+	l := NewRegistrationLimiter()
+	clock := &fakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+	l.perIP.now = clock.now
+
+	for i := 1; i <= RegistrationsPerIP; i++ {
+		if ok, _ := l.Allow("192.0.2.1"); !ok {
+			t.Fatalf("registration %d was blocked before the limit", i)
+		}
+		l.Attempted("192.0.2.1")
+	}
+	ok, wait := l.Allow("192.0.2.1")
+	if ok || wait != RegistrationWindow {
+		t.Fatalf("Allow = %v, %v; want blocked for %v", ok, wait, RegistrationWindow)
+	}
+	if ok, _ := l.Allow("192.0.2.2"); !ok {
+		t.Fatal("another address must not be blocked")
+	}
+
+	clock.advance(RegistrationWindow)
+	if ok, _ := l.Allow("192.0.2.1"); !ok {
+		t.Fatal("the address must be allowed again after the window")
+	}
+}

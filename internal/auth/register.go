@@ -42,3 +42,9 @@ func Register(ctx context.Context, users UserCreator, email, password string) (m
 	}
 	return user, nil
 }
+
+// IsInputError reports whether Register rejected err's input before hashing the
+// password: a malformed email or a password of the wrong length.
+func IsInputError(err error) bool {
+	return errors.Is(err, ErrInvalidEmail) || errors.Is(err, ErrInvalidPassword)
+}

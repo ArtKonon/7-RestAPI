@@ -107,11 +107,11 @@ templ AuthorEditContent(author AuthorCard, viewer partials.Viewer) {
 			<div class="field field-block">
 				<label for="bio">Bio</label>
 				<div class="bio-presets">
-					<button type="button" class="button small secondary" onclick="document.getElementById('bio').value='An author whose work blends sharp observation with unforgettable atmosphere and a voice readers return to.'">Classic storyteller</button>
-					<button type="button" class="button small secondary" onclick="document.getElementById('bio').value='A thoughtful writer exploring memory, identity, and the hidden details that shape everyday life.'">Thoughtful observer</button>
-					<button type="button" class="button small secondary" onclick="document.getElementById('bio').value='A contemporary author known for precise prose, strong characters, and emotionally layered narratives.'">Contemporary voice</button>
-					<button type="button" class="button small secondary" onclick="document.getElementById('bio').value='An award-winning writer whose books connect emotion, place, and social insight in equal measure.'">Award-winning author</button>
-					<button type="button" class="button small secondary" onclick="document.getElementById('bio').value='A literary creator with a talent for transforming everyday moments into compelling, memorable reading.'">Literary creator</button>
+					<button type="button" class="button small secondary" data-fill-target="bio" data-fill-value="An author whose work blends sharp observation with unforgettable atmosphere and a voice readers return to.">Classic storyteller</button>
+					<button type="button" class="button small secondary" data-fill-target="bio" data-fill-value="A thoughtful writer exploring memory, identity, and the hidden details that shape everyday life.">Thoughtful observer</button>
+					<button type="button" class="button small secondary" data-fill-target="bio" data-fill-value="A contemporary author known for precise prose, strong characters, and emotionally layered narratives.">Contemporary voice</button>
+					<button type="button" class="button small secondary" data-fill-target="bio" data-fill-value="An award-winning writer whose books connect emotion, place, and social insight in equal measure.">Award-winning author</button>
+					<button type="button" class="button small secondary" data-fill-target="bio" data-fill-value="A literary creator with a talent for transforming everyday moments into compelling, memorable reading.">Literary creator</button>
 				</div>
 				<textarea id="bio" name="bio" rows="6">{ author.Bio }</textarea>
 			</div>

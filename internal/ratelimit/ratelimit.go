@@ -1,6 +1,6 @@
-// Package ratelimit counts failed attempts per key in a fixed time window. It slows
-// down password guessing; the counters live in memory, so every server instance
-// counts on its own.
+// Package ratelimit counts attempts per key in a fixed time window. It slows down
+// password guessing and mass registration; the counters live in memory, so every
+// server instance counts on its own.
 package ratelimit
 
 import (
@@ -126,4 +126,35 @@ func (l *LoginLimiter) Succeeded(ip, email string) {
 
 func accountKey(ip, email string) string {
 	return ip + "|" + strings.ToLower(strings.TrimSpace(email))
+}
+
+// Defaults of NewRegistrationLimiter. The limit leaves room for a class or a reading
+// room behind one shared address, and still stops mass account creation from it.
+const (
+	RegistrationWindow = time.Hour
+	RegistrationsPerIP = 20
+)
+
+// RegistrationLimiter limits registrations per client IP. Each one costs a bcrypt
+// hash and may create an account, and its answer shows whether an email is taken,
+// so a limit slows down spam accounts, CPU load and email probing alike.
+type RegistrationLimiter struct {
+	perIP *Limiter
+}
+
+// NewRegistrationLimiter returns a RegistrationLimiter with the default limits.
+func NewRegistrationLimiter() *RegistrationLimiter {
+	return &RegistrationLimiter{perIP: NewLimiter(RegistrationsPerIP, RegistrationWindow)}
+}
+
+// Allow reports whether ip may register now and, when it may not, how long to wait.
+func (l *RegistrationLimiter) Allow(ip string) (bool, time.Duration) {
+	return l.perIP.Allow(ip)
+}
+
+// Attempted records a registration that reached the password hash: a new account or
+// a taken email. Rejected input (a malformed email, a short password) is not counted,
+// so a visitor can correct a typo.
+func (l *RegistrationLimiter) Attempted(ip string) {
+	l.perIP.Fail(ip)
 }

@@ -20,14 +20,23 @@ const tokenTTL = 24 * time.Hour
 
 // AuthHandler serves registration and login.
 type AuthHandler struct {
-	users   repository.UserRepository
-	limiter *ratelimit.LoginLimiter
+	users         repository.UserRepository
+	limiter       *ratelimit.LoginLimiter
+	registrations *ratelimit.RegistrationLimiter
 }
 
-// NewAuthHandler returns a handler backed by users. limiter throttles failed logins;
-// nil turns throttling off.
-func NewAuthHandler(users repository.UserRepository, limiter *ratelimit.LoginLimiter) *AuthHandler {
-	return &AuthHandler{users: users, limiter: limiter}
+// NewAuthHandler returns a handler backed by users. limiter throttles failed logins
+// and registrations limits new accounts per client; nil turns either limit off.
+func NewAuthHandler(users repository.UserRepository, limiter *ratelimit.LoginLimiter, registrations *ratelimit.RegistrationLimiter) *AuthHandler {
+	return &AuthHandler{users: users, limiter: limiter, registrations: registrations}
+}
+
+// tooManyRequests answers 429 with Retry-After in whole seconds.
+func tooManyRequests(c *gin.Context, wait time.Duration, what string) {
+	retryAfter := strconv.Itoa(int(math.Ceil(wait.Seconds())))
+	c.Header("Retry-After", retryAfter)
+	apierror.Write(c, http.StatusTooManyRequests, apierror.CodeTooManyRequests,
+		"too many "+what+", retry in "+retryAfter+" seconds")
 }
 
 type userResponse struct {
@@ -42,13 +51,24 @@ func newUserResponse(user model.User) userResponse {
 
 // Register handles POST /api/v1/auth/register. Only email and password are read from
 // the body (model.RegisterRequest); every new account is a reader (auth.Register).
+// Too many registrations from one client give 429 with Retry-After.
 func (h *AuthHandler) Register(c *gin.Context) {
+	ip := c.ClientIP()
+	if h.registrations != nil {
+		if ok, wait := h.registrations.Allow(ip); !ok {
+			tooManyRequests(c, wait, "registrations from this address")
+			return
+		}
+	}
 	var req model.RegisterRequest
 	if err := decodeJSON(c, &req); err != nil {
 		validationError(c, "invalid request body")
 		return
 	}
 	user, err := auth.Register(c.Request.Context(), h.users, req.Email, req.Password)
+	if h.registrations != nil && !auth.IsInputError(err) {
+		h.registrations.Attempted(ip)
+	}
 	switch {
 	case errors.Is(err, auth.ErrInvalidEmail), errors.Is(err, auth.ErrInvalidPassword):
 		validationError(c, err.Error())
@@ -77,10 +97,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	ip := c.ClientIP()
 	if h.limiter != nil {
 		if ok, wait := h.limiter.Allow(ip, req.Email); !ok {
-			retryAfter := int(math.Ceil(wait.Seconds()))
-			c.Header("Retry-After", strconv.Itoa(retryAfter))
-			apierror.Write(c, http.StatusTooManyRequests, apierror.CodeTooManyRequests,
-				"too many failed login attempts, retry in "+strconv.Itoa(retryAfter)+" seconds")
+			tooManyRequests(c, wait, "failed login attempts")
 			return
 		}
 	}

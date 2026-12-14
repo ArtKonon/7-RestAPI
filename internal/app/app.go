@@ -76,13 +76,17 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	authorHandler := handler.NewAuthorHandler(repository.NewAuthorRepository(db))
 	copyHandler := handler.NewCopyHandler(repository.NewCopyRepository(db))
 	users := repository.NewUserRepository(db)
-	// One limiter for the API and the HTML sign-in, so both count the same failures.
+	// One limiter of each kind for the API and the HTML forms, so both entry points
+	// count the same attempts.
 	loginLimiter := ratelimit.NewLoginLimiter()
-	authHandler := handler.NewAuthHandler(users, loginLimiter)
+	registrationLimiter := ratelimit.NewRegistrationLimiter()
+	authHandler := handler.NewAuthHandler(users, loginLimiter, registrationLimiter)
 	userHandler := handler.NewUserHandler(users)
 	loanHandler := handler.NewLoanHandler(repository.NewLoanRepository(db))
 
-	staffOnly := []gin.HandlerFunc{middleware.AuthMiddleware(), middleware.RequireRole(model.RoleLibrarian, model.RoleAdmin)}
+	// authenticated reads the account of the token, so roles come from the database.
+	authenticated := middleware.AuthMiddleware(users)
+	staffOnly := []gin.HandlerFunc{authenticated, middleware.RequireRole(model.RoleLibrarian, model.RoleAdmin)}
 	var catalogWriteGuard []gin.HandlerFunc
 	if o.requireAuthForWrites {
 		catalogWriteGuard = staffOnly
@@ -113,7 +117,7 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	writes.POST("/authors", authorHandler.Create)
 
 	// Any signed-in user.
-	protected := api.Group("", middleware.AuthMiddleware())
+	protected := api.Group("", authenticated)
 	protected.GET("/me/loans", loanHandler.Mine)
 
 	// Librarian or admin.
@@ -122,7 +126,7 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	staff.POST("/loans/:id/return", loanHandler.Return)
 
 	// Admin only.
-	admin := api.Group("", middleware.AuthMiddleware(), middleware.RequireRole(model.RoleAdmin))
+	admin := api.Group("", authenticated, middleware.RequireRole(model.RoleAdmin))
 	admin.GET("/users", userHandler.List)
 	admin.PUT("/users/:id/role", userHandler.UpdateRole)
 
@@ -130,12 +134,14 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 		webhandler.WithAccounts(users),
 		webhandler.WithEditorsOnly(o.requireAuthForWrites),
 		webhandler.WithLoginLimiter(loginLimiter),
+		webhandler.WithRegistrationLimiter(registrationLimiter),
 	)
 	registerWebRoutes(router, web)
 	return router
 }
 
-// newBaseRouter sets up middleware, JSON 404/405 answers, /health and Swagger.
+// newBaseRouter sets up middleware (with the security headers), JSON 404/405 answers,
+// /health and Swagger.
 // trustedProxies may report the client address in X-Forwarded-For; gin trusts every
 // proxy by default, so an empty list must be set explicitly.
 func newBaseRouter(trustedProxies []string) *gin.Engine {
@@ -146,7 +152,7 @@ func newBaseRouter(trustedProxies []string) *gin.Engine {
 		log.Printf("warning: invalid trusted proxies %v: %v; trusting none", trustedProxies, err)
 		_ = router.SetTrustedProxies(nil)
 	}
-	router.Use(middleware.Logger(), middleware.Recovery(), middleware.CORS())
+	router.Use(middleware.Logger(), middleware.Recovery(), middleware.SecurityHeaders(), middleware.CORS())
 
 	router.NoRoute(func(c *gin.Context) {
 		apierror.Write(c, http.StatusNotFound, apierror.CodeNotFound, "route not found")
@@ -162,8 +168,16 @@ func newBaseRouter(trustedProxies []string) *gin.Engine {
 	return router
 }
 
+// swaggerContentTypes maps the embedded Swagger files to their types; nosniff makes
+// browsers trust only this header.
+var swaggerContentTypes = map[string]string{
+	".html": "text/html; charset=utf-8",
+	".js":   "text/javascript; charset=utf-8",
+	".yaml": "application/yaml; charset=utf-8",
+}
+
 // mountSwagger serves the embedded Swagger UI at /swagger/index.html and the
-// specification at /swagger/openapi.yaml.
+// specification at /swagger/openapi.yaml, with a policy that allows the Swagger UI CDN.
 func mountSwagger(router *gin.Engine) {
 	router.GET("/swagger", func(c *gin.Context) {
 		c.Redirect(http.StatusMovedPermanently, "/swagger/index.html")
@@ -178,10 +192,11 @@ func mountSwagger(router *gin.Engine) {
 			apierror.Write(c, http.StatusNotFound, apierror.CodeNotFound, "file not found")
 			return
 		}
-		contentType := "text/html; charset=utf-8"
-		if path.Ext(name) == ".yaml" {
-			contentType = "application/yaml; charset=utf-8"
+		contentType, ok := swaggerContentTypes[path.Ext(name)]
+		if !ok {
+			contentType = "application/octet-stream"
 		}
+		c.Header("Content-Security-Policy", middleware.SwaggerContentSecurityPolicy)
 		c.Data(http.StatusOK, contentType, data)
 	})
 }

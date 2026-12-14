@@ -55,6 +55,13 @@ const testPassword = "correct horse battery"
 
 func loginRouter(t *testing.T) *gin.Engine {
 	t.Helper()
+	router, _, _ := newAuthRouter(t)
+	return router
+}
+
+// newAuthRouter serves /login and /register with fresh limiters and two accounts.
+func newAuthRouter(t *testing.T) (*gin.Engine, *fakeUsers, *ratelimit.RegistrationLimiter) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	t.Setenv("JWT_SECRET", "handler-test-secret-0123456789abcdef")
 	hash, err := auth.HashPassword(testPassword)
@@ -65,11 +72,12 @@ func loginRouter(t *testing.T) *gin.Engine {
 		"ann@example.com": {ID: 1, Email: "ann@example.com", PasswordHash: hash, Role: model.RoleLibrarian},
 		"bob@example.com": {ID: 2, Email: "bob@example.com", PasswordHash: hash, Role: model.RoleReader},
 	}}
-	h := NewAuthHandler(users, ratelimit.NewLoginLimiter())
+	registrations := ratelimit.NewRegistrationLimiter()
+	h := NewAuthHandler(users, ratelimit.NewLoginLimiter(), registrations)
 	router := gin.New()
 	router.POST("/login", h.Login)
 	router.POST("/register", h.Register)
-	return router
+	return router, users, registrations
 }
 
 func loginBody(email, password string) string {
@@ -157,5 +165,51 @@ func TestRegister_CreatesReaderThatCanSignIn(t *testing.T) {
 	}
 	if res := serve(t, router, http.MethodPost, "/login", loginBody("new@example.com", "new-password-1")); res.Code != http.StatusOK {
 		t.Fatalf("sign-in with the new account: status %d, want 200", res.Code)
+	}
+}
+
+// httptest requests come from 192.0.2.1.
+const testClientIP = "192.0.2.1"
+
+func TestRegister_LimitedPerAddress(t *testing.T) {
+	router, users, registrations := newAuthRouter(t)
+	for i := 1; i < ratelimit.RegistrationsPerIP; i++ {
+		registrations.Attempted(testClientIP)
+	}
+
+	// The last allowed registration, then the limit.
+	if res := serve(t, router, http.MethodPost, "/register", loginBody("last@example.com", "new-password-1")); res.Code != http.StatusCreated {
+		t.Fatalf("last allowed registration: status %d, body %s", res.Code, res.Body.String())
+	}
+	res := serve(t, router, http.MethodPost, "/register", loginBody("blocked@example.com", "new-password-1"))
+	if res.Code != http.StatusTooManyRequests || errorCode(t, res) != "too_many_requests" {
+		t.Fatalf("status %d, body %s; want 429 too_many_requests", res.Code, res.Body.String())
+	}
+	if seconds, err := strconv.Atoi(res.Header().Get("Retry-After")); err != nil || seconds <= 0 {
+		t.Fatalf("Retry-After = %q, want a positive number of seconds", res.Header().Get("Retry-After"))
+	}
+	if _, created := users.users["blocked@example.com"]; created {
+		t.Fatal("a blocked registration must not create an account")
+	}
+}
+
+// A taken email counts (it costs a hash and probes accounts); rejected input does not,
+// so a visitor can correct a typo.
+func TestRegister_LimitCountsTakenEmailsButNotTypos(t *testing.T) {
+	router, _, registrations := newAuthRouter(t)
+	for i := 1; i < ratelimit.RegistrationsPerIP; i++ {
+		registrations.Attempted(testClientIP)
+	}
+
+	for _, body := range []string{loginBody("not-an-email", "new-password-1"), loginBody("typo@example.com", "short")} {
+		if res := serve(t, router, http.MethodPost, "/register", body); res.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("invalid input: status %d, want 422", res.Code)
+		}
+	}
+	if res := serve(t, router, http.MethodPost, "/register", loginBody("ann@example.com", "new-password-1")); errorCode(t, res) != "duplicate_email" {
+		t.Fatalf("taken email: status %d, body %s", res.Code, res.Body.String())
+	}
+	if res := serve(t, router, http.MethodPost, "/register", loginBody("new@example.com", "new-password-1")); res.Code != http.StatusTooManyRequests {
+		t.Fatalf("after the taken email the limit must be reached: status %d", res.Code)
 	}
 }

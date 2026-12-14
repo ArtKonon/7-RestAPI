@@ -4,7 +4,7 @@ package swagger
 
 import "embed"
 
-// Files holds index.html (Swagger UI) and openapi.yaml.
+// Files holds index.html and init.js (Swagger UI) and openapi.yaml.
 //
-//go:embed index.html openapi.yaml
+//go:embed index.html init.js openapi.yaml
 var Files embed.FS

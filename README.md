@@ -114,7 +114,7 @@ Common rules:
 - A path id is an integer from 0 to 4294967295; anything else gives `400 invalid_id`.
 - Lists are ordered by id. `page` starts at 1; `limit` is 10 by default and at most 100.
 - An unknown route gives a JSON `404`, an unsupported method a JSON `405`.
-- Too many failed sign-ins give `429` with `Retry-After`.
+- Too many failed sign-ins or registrations give `429` with `Retry-After`.
 
 ## Development
 
@@ -178,15 +178,24 @@ it is not part of the product.
 - **Secure by default.** `REQUIRE_AUTH_FOR_WRITES` is `true` unless set otherwise,
   and `JWT_SECRET` is required. The theme 8 smoke test writes without a token, so its
   workflow sets `REQUIRE_AUTH_FOR_WRITES=false` openly in the workflow file.
-- **Web sessions.** The web UI keeps a signed JWT in an HttpOnly, SameSite=Lax cookie
-  for 12 hours. The role is read from the database on every request, so a role change
-  or a removed account takes effect at once.
+- **Roles come from the database.** The web UI keeps a signed JWT in an HttpOnly,
+  SameSite=Lax cookie for 12 hours; the API uses the same kind of token as a bearer
+  token for 24 hours. Both read the account on every request (one query by primary
+  key), so a role change or a removed account takes effect at once. The role inside
+  the token is only information for the client.
 - **CSRF.** Web forms are checked with Go's `http.CrossOriginProtection`, which uses
   the `Sec-Fetch-Site` and `Origin` headers, so the forms need no tokens. The JSON API
   uses bearer tokens and is not affected.
-- **Sign-in rate limit.** After 5 failures for one email from one address, or 20 from
-  one address, within 15 minutes, sign-in answers `429` with `Retry-After`. The API
-  and the web form share the counters.
+- **Rate limits.** After 5 failures for one email from one address, or 20 from one
+  address, within 15 minutes, sign-in answers `429` with `Retry-After`. Registration
+  allows 20 attempts per address per hour; a typo in the form does not count. The API
+  and the web forms share the counters.
+- **Browser protections.** Every response has a strict `Content-Security-Policy`
+  (scripts, styles and requests only from this server, no inline script, no framing),
+  `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and
+  `Referrer-Policy: same-origin`. So all page behavior lives in `web/static/js`, and a
+  test fails if a template adds an inline script, event handler or style attribute.
+  Swagger UI has its own policy that also allows its CDN.
 - **Client address.** Gin trusts every proxy by default; LibraTrack trusts none unless
   `TRUSTED_PROXIES` names them, so a client cannot fake `X-Forwarded-For` to get
   around the limit or to write a false address to the log.
@@ -203,19 +212,21 @@ it is not part of the product.
 - **English UI.** Browsers write their own validation messages in the language of the
   operating system; `web/static/js/forms.js` replaces them with English text. The
   server checks every form again.
+- **HTTPS.** The application speaks plain HTTP; run it behind a proxy that ends TLS
+  and sends `Strict-Transport-Security`, and list that proxy in `TRUSTED_PROXIES`.
 
 ## Known limitations
 
-- The sign-in limiter keeps its counters in memory: a restart resets them, and
+- The rate limiters keep their counters in memory: a restart resets them, and
   several instances do not share them. A shared store (for example Redis) is needed
   for more than one instance.
-- Registration has no rate limit, and its answer shows whether an email is taken.
-- An API token carries the role and is valid for 24 hours. A role change or a removed
-  account takes effect for the API only at the next sign-in; there is no revocation.
+- The registration answer shows whether an email is taken; hiding it needs email
+  confirmation.
+- A token stays valid until it expires: sign-out only deletes the browser cookie.
+  A role change or a removed account takes effect at once, but there is no way yet
+  to end one session or to change a password.
 - There is no web page for account administration; roles change through the API.
 - The web book list and author index load the whole catalog; only the API paginates.
-- The pages send no security headers yet (`Content-Security-Policy`,
-  `X-Frame-Options`), so another site could show them in a frame.
 - Price is a `NUMERIC(10,2)` column but a `float64` in Go, rounded to cents.
 - Without JavaScript, browser validation messages use the language of the operating
   system.

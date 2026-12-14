@@ -4,7 +4,7 @@ Scope: the server started with `go run ./cmd/api` (`app.NewRouterWithDB`): the J
 API, the web UI, configuration and the database layer. The in-memory course router
 (`app.NewRouter`) has no accounts and is out of scope.
 
-Date: 2026-12-10. Code: commit `2ff9c00`. The access rules are in
+Date: 2026-12-14. Code: the changes after commit `07bd13d`. The access rules are in
 [security_design.txt](security_design.txt).
 
 Status values: **Fixed** (the code closes the issue, and a test checks it where a test
@@ -33,11 +33,14 @@ trade-off, kept on purpose).
 | 16 | Data race in the in-memory store | Medium | Fixed |
 | 17 | Third-party script loaded without integrity check | Low | Fixed |
 | 18 | Passwords in logs | Low | Fixed |
-| 19 | API role changes take effect only at the next sign-in | Medium | Open |
-| 20 | No security headers (clickjacking) | Medium | Open |
-| 21 | Registration has no rate limit and shows taken emails | Low | Open |
-| 22 | Sign-in limiter is per instance and in memory | Low | Accepted |
+| 19 | API role changes took effect only at the next sign-in | Medium | Fixed |
+| 20 | No security headers (clickjacking, script injection) | Medium | Fixed |
+| 21 | Registration had no rate limit | Low | Fixed |
+| 22 | Rate limiters are per instance and in memory | Low | Accepted |
 | 23 | CORS allows every origin | Low | Accepted |
+| 24 | Registration shows whether an email is taken | Low | Accepted |
+
+There are no open findings.
 
 ## Fixed
 
@@ -160,46 +163,60 @@ trade-off, kept on purpose).
 
 ### 17. Third-party script without integrity check
 - Severity: Low. Status: Fixed.
-- Fix: htmx is served from `web/static` inside the binary instead of a CDN.
+- Fix: htmx is served from `web/static` inside the binary instead of a CDN. Swagger UI
+  still comes from cdn.jsdelivr.net, pinned to one version with `integrity` hashes.
 
 ### 18. Passwords in logs
 - Severity: Low. Status: Fixed.
 - Fix: the request log holds the method, path, status, latency, client address and
   user agent. Request bodies are never logged, and passwords travel only in bodies.
 
-## Open
-
-### 19. API role changes take effect only at the next sign-in
-- Severity: Medium. Status: Open.
-- Finding: the API reads the role from the token. After an admin demotes or removes an
-  account, its existing token keeps the old rights for up to 24 hours. There is no
-  token revocation. The web UI is not affected: it reads the role from the database
-  on every request (`TestRoleIsReadOnEveryRequest`).
-- Recommendation: read the account in `AuthMiddleware` (one query by primary key) or
-  shorten the token lifetime and add refresh tokens.
+### 19. API role changes took effect only at the next sign-in
+- Severity: Medium. Status: Fixed.
+- Finding: the API took the role from the token. After an admin demoted or removed an
+  account, its token kept the old rights for up to 24 hours.
+- Fix: `AuthMiddleware` loads the account of the token on every request (one query by
+  primary key) and takes the role from the database. A removed account gets `401`.
+  The role in the token is now only information for the client. The web UI already
+  worked this way.
+- Tests: `TestAuthMiddleware` (cases "role comes from the database", "removed
+  account", "database failure"), `TestRoleIsReadOnEveryRequest` (web).
 
 ### 20. No security headers
-- Severity: Medium. Status: Open.
-- Finding: the pages send no `Content-Security-Policy` or `X-Frame-Options`, so another
-  site could show the sign-in or edit pages in a frame (clickjacking).
-- Recommendation: send `Content-Security-Policy: frame-ancestors 'none'`,
-  `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin` on HTML
-  responses. A strict `script-src` needs the inline `onclick` handlers on the author
-  page moved to a script file first.
+- Severity: Medium. Status: Fixed.
+- Finding: the pages sent no `Content-Security-Policy` or `X-Frame-Options`, so another
+  site could show the sign-in or edit pages in a frame (clickjacking), and nothing
+  limited where a page could load scripts from.
+- Fix: every response has `Content-Security-Policy`, `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`
+  (`middleware.SecurityHeaders`). The policy allows scripts, styles and requests only
+  from this server, no inline script and no framing (`frame-ancestors 'none'`). The
+  inline `onclick` handlers of the author page moved to `web/static/js/forms.js`, and
+  htmx no longer adds an inline `<style>`. Swagger UI gets its own policy that also
+  allows its CDN and inline styles, but still no inline script and no framing; its
+  start script moved to `swagger/init.js`.
+- Tests: `TestSecurityHeaders`, `TestPagesHaveNoInlineScriptsOrStyles` (no page may
+  use inline scripts, event handlers or style attributes, which the policy would
+  block). Checked in Chrome: no policy violations on any page or in Swagger UI.
 
-### 21. Registration has no rate limit and shows taken emails
-- Severity: Low. Status: Open.
-- Finding: anyone can create many reader accounts quickly, and each registration costs
-  a bcrypt hash. The answer `duplicate_email` shows whether an email has an account.
-- Recommendation: limit registrations per client address with the existing limiter.
-  Hiding taken emails needs email confirmation, which the project does not have.
+### 21. Registration had no rate limit
+- Severity: Low. Status: Fixed.
+- Finding: anyone could create many reader accounts quickly, and each registration
+  costs a bcrypt hash.
+- Fix: 20 registrations per client address per hour; then `429` with `Retry-After`.
+  The API and the web form share the counter. A registration counts when it reaches
+  the password hash (a new account or a taken email); a malformed email or a short
+  password does not count, so a visitor can correct a typo.
+- Tests: `TestRegister_LimitedPerAddress`, `TestRegister_LimitCountsTakenEmailsButNotTypos`,
+  `TestRegisterIsLimitedPerAddress` (web), `TestRegistrationLimiter`.
 
 ## Accepted
 
-### 22. Sign-in limiter is per instance and in memory
+### 22. Rate limiters are per instance and in memory
 - Severity: Low. Status: Accepted.
-- The counters reset on restart and are not shared between instances. This is enough
-  for one instance; more instances need a shared store such as Redis.
+- The sign-in and registration counters reset on restart and are not shared between
+  instances. This is enough for one instance; more instances need a shared store such
+  as Redis.
 
 ### 23. CORS allows every origin
 - Severity: Low. Status: Accepted.
@@ -207,3 +224,10 @@ trade-off, kept on purpose).
   the simplest value that meets it. `*` does not allow credentials, so a browser does
   not send the session cookie with such requests, and the API needs a bearer token
   that other sites do not have.
+
+### 24. Registration shows whether an email is taken
+- Severity: Low. Status: Accepted.
+- The answer `duplicate_email` (web: "An account with this email already exists")
+  tells whether an email has an account. Hiding it needs email confirmation, which the
+  project does not have. The registration limit (finding 21) slows down such probing
+  to 20 emails per address per hour.

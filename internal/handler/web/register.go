@@ -2,7 +2,9 @@ package web
 
 import (
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"libratrack/internal/auth"
@@ -16,6 +18,7 @@ func (h *Handler) RegisterPage(w http.ResponseWriter, r *http.Request) {
 
 // Register handles POST /register. The new account is a reader and is signed in at
 // once; an invalid form is shown again with the error and without the passwords.
+// Too many registrations from one client get 429 with Retry-After.
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	if h.accounts == nil {
 		http.NotFound(w, r)
@@ -29,6 +32,16 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		Email: strings.TrimSpace(r.FormValue("email")),
 		Next:  safeNext(r.FormValue("next")),
 	}
+	ip := clientIP(r)
+	if h.registrations != nil {
+		if ok, wait := h.registrations.Allow(ip); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+			form.Error = "Too many registration attempts from your network. Try again in " +
+				strconv.Itoa(int(math.Ceil(wait.Minutes()))) + " min."
+			h.renderRegister(w, r, form, http.StatusTooManyRequests)
+			return
+		}
+	}
 	password := r.FormValue("password")
 	if password != r.FormValue("password_confirm") {
 		form.Error = "The passwords do not match."
@@ -37,6 +50,9 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := auth.Register(r.Context(), h.accounts, form.Email, password)
+	if h.registrations != nil && !auth.IsInputError(err) {
+		h.registrations.Attempted(ip)
+	}
 	if message, status := registrationError(err, password); message != "" {
 		form.Error = message
 		h.renderRegister(w, r, form, status)

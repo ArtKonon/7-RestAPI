@@ -33,7 +33,7 @@ tags:
   - name: copies
     description: Physical copies of a book and their availability.
   - name: auth
-    description: Registration and sign-in. Failed sign-ins are rate limited.
+    description: Registration and sign-in. Failed sign-ins and registrations are rate limited.
   - name: loans
     description: Lending copies to readers.
   - name: users
@@ -332,6 +332,10 @@ paths:
       security: []
       tags: [auth]
       summary: Register a reader account
+      description: |
+        Each client address may make 20 registrations per hour; the web form at
+        `/register` shares the count. A registration counts when it reaches the
+        password hash (a new account or a taken email); invalid input does not count.
       requestBody:
         required: true
         content:
@@ -345,6 +349,15 @@ paths:
               schema: { $ref: "#/components/schemas/User" }
         "422":
           description: Invalid email or password (`validation_error`), or the email is taken (`duplicate_email`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Too many registrations from this client (`too_many_requests`).
+          headers:
+            Retry-After:
+              description: Seconds until the client may try again.
+              schema: { type: integer, minimum: 1 }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -513,8 +526,9 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Token from `POST /api/v1/auth/login` (HS256, valid for 24 hours). The role is
-        stored in the token, so a role change takes effect at the next sign-in.
+        Token from `POST /api/v1/auth/login` (HS256, valid for 24 hours). The server
+        reads the account and its role from the database on every request, so a role
+        change or a removed account takes effect at once.
 
   parameters:
     Id:
@@ -540,7 +554,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Unauthorized:
-      description: Missing, invalid or expired token (`unauthorized`).
+      description: Missing, invalid or expired token, or the account no longer exists (`unauthorized`).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

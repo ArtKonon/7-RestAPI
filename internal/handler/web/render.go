@@ -25,6 +25,8 @@ type Handler struct {
 	editorsOnly bool
 	// limiter throttles failed sign-ins; nil turns throttling off.
 	limiter *ratelimit.LoginLimiter
+	// registrations limits new accounts per client; nil turns the limit off.
+	registrations *ratelimit.RegistrationLimiter
 }
 
 // Option configures a Handler.
@@ -45,6 +47,12 @@ func WithEditorsOnly(enabled bool) Option {
 // both entry points count the same failures.
 func WithLoginLimiter(limiter *ratelimit.LoginLimiter) Option {
 	return func(h *Handler) { h.limiter = limiter }
+}
+
+// WithRegistrationLimiter limits registrations per client. Share one limiter with the
+// API registration, so both entry points count the same attempts.
+func WithRegistrationLimiter(limiter *ratelimit.RegistrationLimiter) Option {
+	return func(h *Handler) { h.registrations = limiter }
 }
 
 // NewHandler returns a Handler that reads and writes books through repo.

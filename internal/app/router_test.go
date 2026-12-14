@@ -3,12 +3,14 @@ package app_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
 	"gorm.io/gorm"
 
 	"libratrack/internal/app"
+	"libratrack/internal/middleware"
 )
 
 // NewRouterWithDB registers every route once; gin panics on a duplicate route.
@@ -41,7 +43,9 @@ func TestRouterBasics(t *testing.T) {
 		{name: "swagger ui", method: http.MethodGet, path: "/swagger/index.html", status: http.StatusOK, contentType: "text/html", contains: "swagger-ui"},
 		{name: "openapi spec", method: http.MethodGet, path: "/swagger/openapi.yaml", status: http.StatusOK, contentType: "application/yaml", contains: "openapi: 3"},
 		{name: "unknown swagger file", method: http.MethodGet, path: "/swagger/missing.js", status: http.StatusNotFound, contentType: "application/json"},
+		{name: "swagger init script", method: http.MethodGet, path: "/swagger/init.js", status: http.StatusOK, contentType: "text/javascript", contains: "SwaggerUIBundle"},
 		{name: "bundled htmx", method: http.MethodGet, path: "/static/js/htmx.min.js", status: http.StatusOK, contentType: "javascript"},
+		{name: "form helpers", method: http.MethodGet, path: "/static/js/forms.js", status: http.StatusOK, contentType: "javascript"},
 		{name: "stylesheet", method: http.MethodGet, path: "/static/css/styles.css", status: http.StatusOK, contentType: "text/css"},
 	}
 	for _, tt := range tests {
@@ -134,5 +138,79 @@ func TestProtectedWebRoutesSendAnonymousVisitorsToSignIn(t *testing.T) {
 	router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/login?next=/books/new", nil))
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `name="next" value="/books/new"`) {
 		t.Fatalf("sign-in page: status %d, body %s", res.Code, res.Body.String())
+	}
+}
+
+// Every response carries the browser protections; Swagger UI gets its own policy,
+// which still forbids framing.
+func TestSecurityHeaders(t *testing.T) {
+	router := app.NewRouter()
+	tests := []struct {
+		name   string
+		path   string
+		policy string
+	}{
+		{name: "HTML page", path: "/books", policy: middleware.ContentSecurityPolicy},
+		{name: "JSON API", path: "/api/v1/books", policy: middleware.ContentSecurityPolicy},
+		{name: "JSON error", path: "/api/v1/nope", policy: middleware.ContentSecurityPolicy},
+		{name: "static file", path: "/static/css/styles.css", policy: middleware.ContentSecurityPolicy},
+		{name: "Swagger UI", path: "/swagger/index.html", policy: middleware.SwaggerContentSecurityPolicy},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, tt.path, nil))
+
+			want := map[string]string{
+				"Content-Security-Policy": tt.policy,
+				"X-Frame-Options":         "DENY",
+				"X-Content-Type-Options":  "nosniff",
+				"Referrer-Policy":         "same-origin",
+			}
+			for name, value := range want {
+				if got := res.Header().Get(name); got != value {
+					t.Fatalf("%s = %q, want %q", name, got, value)
+				}
+			}
+			if !strings.Contains(tt.policy, "frame-ancestors 'none'") || strings.Contains(tt.policy, "script-src 'self' 'unsafe-inline'") {
+				t.Fatalf("the policy must forbid framing and inline scripts: %s", tt.policy)
+			}
+		})
+	}
+}
+
+// The Content-Security-Policy blocks inline scripts, inline event handlers and style
+// attributes. A page that uses them would break without an error on the server, so
+// every page is checked here.
+func TestPagesHaveNoInlineScriptsOrStyles(t *testing.T) {
+	router := app.NewRouter()
+	create := httptest.NewRequest(http.MethodPost, "/api/v1/books",
+		strings.NewReader(`{"title":"Go","isbn":"1","author":"Alan Donovan","category":"Programming"}`))
+	create.Header.Set("Content-Type", "application/json")
+	created := httptest.NewRecorder()
+	router.ServeHTTP(created, create)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create a book for the pages: status %d", created.Code)
+	}
+
+	scriptTag := regexp.MustCompile(`<script[^>]*>`)
+	inlineAttr := regexp.MustCompile(`\s(on[a-z]+|style)\s*=`)
+	for _, path := range []string{"/", "/books", "/books/new", "/books/1/edit", "/authors", "/authors/Alan%20Donovan/edit", "/login", "/register"} {
+		t.Run(path, func(t *testing.T) {
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
+			if res.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", res.Code)
+			}
+			body := res.Body.String()
+			for _, tag := range scriptTag.FindAllString(body, -1) {
+				if !strings.Contains(tag, " src=") {
+					t.Fatalf("inline script: %s", tag)
+				}
+			}
+			if match := inlineAttr.FindString(body); match != "" {
+				t.Fatalf("inline handler or style attribute %q in %.300s", match, body[max(0, strings.Index(body, match)-150):])
+			}
+		})
 	}
 }

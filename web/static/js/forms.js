@@ -1,9 +1,13 @@
-// English messages for the browser's own form checks. Without this file the browser
-// writes them in the language of the operating system. The server checks every form
-// again and answers in English, so this file only changes the wording.
+// Form helpers. The pages allow no inline scripts (Content-Security-Policy), so all
+// form behavior lives here.
 //
-// A field with data-match="other-name" must have the same value as that field of the
-// same form; data-match-message gives the text of that error.
+// 1. English messages for the browser's own form checks. Without them the browser
+//    writes them in the language of the operating system. The server checks every
+//    form again and answers in English, so this only changes the wording.
+//    A field with data-match="other-name" must have the same value as that field of
+//    the same form; data-match-message gives the text of that error.
+// 2. A button with data-fill-target="field-id" and data-fill-value="text" puts the
+//    text into that field.
 (function () {
   "use strict";
 
@@ -83,7 +87,19 @@
     }
   }
 
+  // onFill copies data-fill-value into the target field and reports the change, so
+  // the checks above see the new value.
+  function onFill(event) {
+    var button = event.target.closest ? event.target.closest("[data-fill-target]") : null;
+    if (!button) return;
+    var field = document.getElementById(button.getAttribute("data-fill-target"));
+    if (!field) return;
+    field.value = button.getAttribute("data-fill-value") || "";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
   document.addEventListener("input", onChange, true);
   document.addEventListener("change", onChange, true);
   document.addEventListener("invalid", onInvalid, true);
+  document.addEventListener("click", onFill);
 })();
