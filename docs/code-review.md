@@ -2,28 +2,42 @@
 
 _Дата анализа: 2026-12-01, коммит `f7fd4cb`._
 
-## Статус на 2026-12-14 (после коммита `07bd13d` и этапа 7)
+## Статус на 2026-12-14 (коммит `aed99ba`)
 
-Ниже отчёт описывает состояние на 2026-12-01. Эта таблица показывает, что сделано после него.
+Ниже отчёт описывает состояние на 2026-12-01 (коммит `f7fd4cb`). Ссылки в отчёте ведут на код этого коммита на GitHub. Эта таблица показывает, что сделано после отчёта и когда.
 
-| Раздел отчёта | Статус | Комментарий |
-|---|---|---|
-| §1. Критичные баги, пп. 1–9 | сделано | Пагинация, фильтр, JSON 404/405, SQL-инъекция, порча данных UI, bio автора, гонка, три проверки theme8, ложь в security-документах. |
-| §2. Безопасность | сделано, одно решение изменено | Флаг `REQUIRE_AUTH_FOR_WRITES` по умолчанию `true`, а не `false`: проект ведём как продукт. Smoke-тест theme8 явно ставит `false`. Cookie профиля удалена. Вместо неё есть настоящий вход и регистрация в вебе. |
-| §3. Архитектура, пп. 3.1–3.7 | сделано | Отдельный `FlatBookHandler`. `app.go` сократился с ~600 до 240 строк. Репозитории возвращают ошибки. Добавлены пакеты `config` и `apierror`. Swagger встроен через `embed`. Мёртвый код удалён. |
-| §4. Производительность | пп. 1–7, 9, 10 сделаны; п. 8 нет | Страница авторов и список книг в вебе по-прежнему загружают весь каталог. API выдаёт данные постранично. |
-| §5. Миграции | сделано | `000004`: статус, цена, триггер, индексы, `NOT NULL`. `000005`: таблица `loans`. Down-миграции удаляют только свои данные. |
-| §6. Тесты | сделано | 118 тестов верхнего уровня с `TEST_DATABASE_URL`, 0 SKIP. Есть тесты на Postgres, middleware, роутер, config, вход, регистрацию и лимиты. |
-| §7. Репозиторий и DevOps | частично | Сделано: `bin/api` и `.DS_Store` удалены из git, README на английском (задание в [assignment.md](assignment.md)), полный Swagger с проверкой Redocly, `.env.example`, `docker-compose.yml`, `GIN_MODE=release`, multi-stage `Dockerfile` (distroless, не root) и сервис `app`: проект запускается командой `docker compose up --build`. Не сделано: `Makefile`, workflow с `golangci-lint`. Security-документы остались в корне. |
+| Раздел отчёта | Статус | Когда | Комментарий |
+|---|---|---|---|
+| §1. Критичные баги, пп. 1–9 | сделано | 2026-12-02 (`e9366de`); п. 9: 2026-12-10 (`07bd13d`) | Пагинация, фильтр, JSON 404/405, SQL-инъекция, порча данных UI, bio автора, гонка, три проверки theme8, ложь в security-документах. |
+| §2. Безопасность | сделано, кроме одного пункта; одно решение изменено | 2026-12-02 (`e9366de`, `5a6bdee`, `16e1f0a`) | Флаг `REQUIRE_AUTH_FOR_WRITES` по умолчанию `true`, а не `false`: проект ведём как продукт. Smoke-тест theme8 явно ставит `false`. Cookie профиля удалена. Вместо неё есть настоящий вход и регистрация в вебе. Не сделано: секрет JWT не передаётся из конфига. Пакет `auth` читает `JWT_SECRET` через `os.Getenv` при каждом вызове ([jwt.go:86](../internal/auth/jwt.go#L86), [jwt.go:112](../internal/auth/jwt.go#L112)), а `config` только проверяет значение. |
+| §3. Архитектура, пп. 3.1–3.7 | сделано | 2026-12-02 (`e9366de`, `5a6bdee`) | Отдельный `FlatBookHandler`. `app.go` сократился с ~600 до 255 строк. Репозитории возвращают ошибки. Добавлены пакеты `config` и `apierror`. Swagger встроен через `embed`. Мёртвый код удалён. |
+| §4. Производительность | пп. 1–7, 10 сделаны; п. 9 частично; п. 8 нет | 2026-12-02 (`e9366de`) | П. 9: `PrepareStmt` не включён ([db.go](../internal/repository/db.go)). П. 8: страница авторов и список книг в вебе по-прежнему загружают весь каталог. API выдаёт данные постранично. |
+| §5. Миграции | сделано | 2026-12-02 (`e9366de`) | `000004`: статус, цена, триггер, индексы, `NOT NULL`. `000005`: таблица `loans`. Down-миграции удаляют только свои данные. |
+| §6. Тесты | сделано | 2026-12-02 – 2026-12-14 | 118 тестов верхнего уровня с `TEST_DATABASE_URL`, 0 SKIP. Есть тесты на Postgres, middleware, роутер, config, вход, регистрацию и лимиты. |
+| §7. Репозиторий и DevOps | частично | 2026-12-02 – 2026-12-14 (`e9366de`, `5a6bdee`, `2ff9c00`, `07bd13d`, `aed99ba`) | Сделано: `bin/api` и `.DS_Store` удалены из git, README на английском (задание в [assignment.md](assignment.md)), полный Swagger с проверкой Redocly, `.env.example`, `docker-compose.yml`, `GIN_MODE=release`, multi-stage `Dockerfile` (distroless, не root) и сервис `app`: проект запускается командой `docker compose up --build`. Не сделано: `Makefile`, workflow с `golangci-lint`. Security-документы остались в корне. |
 
-Новые пункты, которых не было в отчёте (подробнее в [security_audit.md](../security_audit.md)):
+### Новые пункты
 
-| Пункт | Статус | Комментарий |
-|---|---|---|
-| API брал роль из токена | сделано (этап 7) | `AuthMiddleware` читает аккаунт из БД на каждый запрос. Смена роли и удаление аккаунта действуют сразу. |
-| Нет заголовков безопасности | сделано (этап 7) | Строгая `Content-Security-Policy`, `X-Frame-Options`, `nosniff`, `Referrer-Policy`. Встроенный JS удалён из шаблонов. |
-| У регистрации нет лимита | сделано (этап 7) | 20 попыток в час с одного адреса, общий счётчик для API и веба. |
-| Нет веб-страницы для смены ролей | не сделано | Роли меняются через API. |
+Этих пунктов нет в отчёте. Пункты 1–4 найдены при проверке безопасности ([security_audit.md](../security_audit.md)). Пункты 5–16 найдены при повторном анализе 2026-12-14 на коммите `aed99ba`: прочитан весь код, `gofmt -l` и `go vet ./...` замечаний не дали. Ссылки в пунктах 5–16 ведут на строки этого коммита.
+
+| # | Пункт | Найдено | Статус | Комментарий |
+|---|---|---|---|---|
+| 1 | API брал роль из токена | 2026-12-10 | сделано 2026-12-14 (`130d7c6`) | `AuthMiddleware` читает аккаунт из БД на каждый запрос. Смена роли и удаление аккаунта действуют сразу. |
+| 2 | Нет заголовков безопасности | 2026-12-10 | сделано 2026-12-14 (`130d7c6`) | Строгая `Content-Security-Policy`, `X-Frame-Options`, `nosniff`, `Referrer-Policy`. Встроенный JS удалён из шаблонов. |
+| 3 | У регистрации нет лимита | 2026-12-10 | сделано 2026-12-14 (`130d7c6`) | 20 попыток в час с одного адреса, общий счётчик для API и веба. |
+| 4 | Нет веб-страницы для смены ролей | 2026-12-10 | не сделано (P3) | Роли меняются через API. |
+| 5 | SQL-лог раскрывает email и bcrypt-хэши | 2026-12-14 | не сделано (P1) | По умолчанию `DB_LOG_LEVEL=info`. GORM пишет SQL с подставленными значениями: при входе `WHERE email = '…'`, при регистрации `INSERT INTO users … '$2a$…'`. Исправление: `ParameterizedQueries: true` в `logger.Config` ([db.go:24-28](../internal/repository/db.go#L24-L28)). Счётчик SELECT в theme8 продолжит работать. |
+| 6 | Длинная строка или большой год дают 500 | 2026-12-14 | не сделано (P1) | Обработчики (handler) не проверяют длину строк. `title`, `full_name`, `name` и `email` имеют тип `VARCHAR(255)`, `isbn` — 64, `inventory_no` — 100, `published_year` — `INTEGER`. Postgres отвечает кодом 22001 или 22003. `translate` ([errors.go](../internal/repository/errors.go)) не знает эти коды и код 23514 (`ErrCheckConstraintViolated`). Это касается API книг, авторов, категорий, экземпляров, регистрации и веб-форм. Исправление: проверять длину (в символах) и год в handler и отвечать 422; в `translate` добавить запасной перевод этих кодов. |
+| 7 | Удаление книги стирает активные выдачи | 2026-12-14 | не сделано (P1) | При удалении книги каскадом удаляются её экземпляры, а с ними и выдачи: у `loans.copy_id` стоит `ON DELETE CASCADE` ([000005](../migrations/000005_create_loans.up.sql#L10-L18)). У `loans.user_id` тоже CASCADE. Запись о том, у кого экземпляр, пропадает без ошибки. Исправление: миграция `000006` с `ON DELETE RESTRICT` для `loans` и ответ 409. Без отдельной обработки нарушение FK даст 422 с текстом «category or author does not exist». |
+| 8 | Форма автора сохраняет заглушку как bio | 2026-12-14 | не сделано (P2) | Для автора без bio карточка получает текст `defaultAuthorBio` ([authors.go:125-127](../internal/handler/web/authors.go#L125-L127)). Форма показывает этот текст в поле bio ([authors.templ:116](../web/templates/pages/authors.templ#L116)). Любое сохранение, например только смена имени, записывает заглушку в БД. Исправление: передавать в форму настоящий bio, а заглушку показывать только в списке. |
+| 9 | Лимит входа обходится параллельными запросами | 2026-12-14 | не сделано (P2) | `Allow` и `Fail` — два разных шага ([ratelimit.go:35-60](../internal/ratelimit/ratelimit.go#L35-L60)). N одновременных запросов проходят `Allow` до первого `Fail`. Лимит регистрации работает так же. Исправление: в `Allow` атомарно резервировать попытку, при успешном входе снимать её. |
+| 10 | Можно снять роль admin с последнего администратора | 2026-12-14 | не сделано (P2) | `PUT /api/v1/users/{id}/role` это не проверяет ([user_handler.go:39-65](../internal/handler/user_handler.go#L39-L65)). Администратор может понизить и самого себя. Вернуть доступ можно только через `ADMIN_EMAIL` и перезапуск. Исправление: отвечать 409. |
+| 11 | Выход не отзывает сессию | 2026-12-14 | не сделано (P3) | `POST /logout` только удаляет cookie. Токен из неё остаётся действительным до 12 часов. |
+| 12 | Флаг `Secure` у cookie зависит от заголовка клиента | 2026-12-14 | не сделано (P3) | Код верит `X-Forwarded-Proto` от любого клиента и не учитывает `TRUSTED_PROXIES` ([session.go:218](../internal/handler/web/session.go#L218)). Если прокси не ставит этот заголовок, cookie уходит без `Secure`. Исправление: настройка `COOKIE_SECURE`. |
+| 13 | Разные коды для занятого email | 2026-12-14 | не сделано (P3) | API отвечает 422 `duplicate_email` ([auth_handler.go:76](../internal/handler/auth_handler.go#L76)), веб отвечает 409. Другие конфликты в API дают 409. |
+| 14 | `GET /api/v1/users` без пагинации | 2026-12-14 | не сделано (P3) | Ответ содержит всех пользователей сразу. |
+| 15 | Пробелы в экземплярах и выдачах | 2026-12-14 | не сделано (P3) | Нельзя изменить статус экземпляра или удалить его. У персонала нет списка выдач. `books.status = checked_out` не связан с выдачами: это два источника правды. |
+| 16 | Postgres открыт на всех интерфейсах | 2026-12-14 | не сделано (P3) | `docker-compose.yml` публикует `5432:5432` ([docker-compose.yml:10](../docker-compose.yml#L10)) с паролем `libratrack`. Лучше `127.0.0.1:5432:5432`. |
 
 ## Контекст
 
@@ -67,34 +81,34 @@ _Дата анализа: 2026-12-01, коммит `f7fd4cb`._
 
 ## 1. Критичные баги (P0)
 
-1. **Паника на огромной странице.** Файлы: [book_handler.go:98](../internal/handler/book_handler.go#L98) и [app.go:355](../internal/app/app.go#L355).
+1. **Паника на огромной странице.** Файлы: [book_handler.go:98](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/book_handler.go#L98) и [app.go:355](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/app/app.go#L355).
    - При `page=9223372036854775807` выражение `(page-1)*limit` переполняется в `-20`, затем `books[-20:-10]` вызывает панику и ответ 500. README прямо требует, чтобы такого не было, так что это почти наверняка скрытый тест.
    - Исправление: до умножения проверить `if page-1 >= (len(books)+limit-1)/limit { return [] }`. В режиме с БД сначала защититься от переполнения, потом передать `Offset/Limit` в SQL.
-2. **Фильтр не чувствителен к регистру.** Файл: [book_handler.go:88-91](../internal/handler/book_handler.go#L88-L91).
+2. **Фильтр не чувствителен к регистру.** Файл: [book_handler.go:88-91](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/book_handler.go#L88-L91).
    - Сейчас используются `strings.EqualFold` и `TrimSpace`, а контракт требует точного совпадения с учётом регистра. `?category=Programming` найдёт `programming`.
    - Исправление: `f := c.Query("category"); if f != "" && book.Category.Name == f`.
 3. **Неизвестный маршрут отвечает `text/plain`.** Gin по умолчанию отдаёт «404 page not found», а контракт требует JSON во всех ответах, кроме 204.
    - Исправление: добавить `router.NoRoute` и `router.NoMethod`, которые возвращают JSON-конверт с кодом `not_found`.
-4. **SQL-инъекция.** Файл: [auth_handler.go:161-163](../internal/handler/auth_handler.go#L161-L163).
+4. **SQL-инъекция.** Файл: [auth_handler.go:161-163](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/auth_handler.go#L161-L163).
    - Вызов `db.First(&user, c.Param("id"))`: GORM трактует нечисловую строку как сырое SQL-условие. Это описано в разделе Security документации GORM. Запрос `PUT /api/v1/users/1=1/role` выполнит `WHERE 1=1`.
    - Эндпоинт доступен только admin, но инъекция настоящая.
    - Исправление: `parsePathID`, при ошибке 400 `invalid_id`.
 5. **Веб-UI портит данные в режиме с БД.**
-   - [render.go:202-214](../internal/handler/web/render.go#L202-L214) генерирует ISBN из названия (`BOOK-1984`) и упаковывает `status|price` в `description`.
-   - [book_repository.go:74-82](../internal/repository/book_repository.go#L74-L82) перезаписывает этими значениями настоящие ISBN и описание. Одно редактирование «1984» в UI уничтожает ISBN `9780451524935` и описание.
+   - [render.go:202-214](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/web/render.go#L202-L214) генерирует ISBN из названия (`BOOK-1984`) и упаковывает `status|price` в `description`.
+   - [book_repository.go:74-82](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/repository/book_repository.go#L74-L82) перезаписывает этими значениями настоящие ISBN и описание. Одно редактирование «1984» в UI уничтожает ISBN `9780451524935` и описание.
    - Две книги с одинаковым названием дают одинаковый ISBN. Срабатывает unique-ограничение, `Create` молча глотает ошибку, а UI показывает редирект, как будто всё сохранилось.
    - Исправление (принятое решение): миграция `000004` добавляет `books.status VARCHAR(32) NOT NULL DEFAULT 'available' CHECK (status IN ('available','checked_out','archived'))` и `books.price NUMERIC(10,2) NULL CHECK (price >= 0)`. В `model.Book` появляются поля `Status` и `Price`, в форме — отдельное поле ISBN. `normalizeISBN` и `parseStoredMetadata` удаляются.
-6. **Стирается bio автора.** Файл: [book_repository.go:157-162](../internal/repository/book_repository.go#L157-L162).
+6. **Стирается bio автора.** Файл: [book_repository.go:157-162](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/repository/book_repository.go#L157-L162).
    - Если у входящего автора нет bio (веб-форма его никогда не шлёт), то у существующего автора bio обнуляется. Создание книги «George Orwell» через UI стирает его сидовую биографию.
    - Исправление: обновлять bio, только если `incomingBio != nil`.
-7. **Гонка данных.** Файл: [authors.go:93-100](../internal/handler/web/authors.go#L93-L100).
+7. **Гонка данных.** Файл: [authors.go:93-100](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/web/authors.go#L93-L100).
    - `book.Authors[i] = author` пишет в срез, который делит массив с копией внутри in-memory репозитория. Запись идёт вне мьютекса, параллельно с JSON-кодированием в GET. README явно предупреждает именно об этой ошибке.
    - Исправление: глубоко копировать книгу (`Authors` и указатели `*int`/`*string`) в `InMemoryBookRepository` на входе и выходе.
 8. **Три проверки `theme8-check.yml` сейчас провалятся:**
-   - Non-ASCII: символ `·` в [login_templ.go:124](../web/templates/pages/login_templ.go#L124) (источник — `login.templ`) и в [start_login_test.go:100](../internal/handler/web/start_login_test.go#L100). Нужно заменить на `-` или `&middot;`.
-   - `AutoMigrate` в [book_repository_gorm_test.go:17](../internal/repository/book_repository_gorm_test.go#L17). Схему нужно создавать через `RunMigrations` на `TEST_DATABASE_URL`.
+   - Non-ASCII: символ `·` в [login_templ.go:124](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/web/templates/pages/login_templ.go#L124) (источник — `login.templ`) и в [start_login_test.go:100](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/web/start_login_test.go#L100). Нужно заменить на `-` или `&middot;`.
+   - `AutoMigrate` в [book_repository_gorm_test.go:17](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/repository/book_repository_gorm_test.go#L17). Схему нужно создавать через `RunMigrations` на `TEST_DATABASE_URL`.
    - `go mod tidy`: `gorm.io/driver/sqlite` импортируется напрямую, но помечен `// indirect`. После перехода на Postgres-тесты sqlite можно убрать совсем, заодно уйдёт зависимость от CGO.
-9. **Ложные утверждения в [security_audit.md](../security_audit.md).** Пункт 2 «Fixed Now» говорит, что create/update книг защищены. На деле маршруты в [app.go:254-463](../internal/app/app.go#L254-L463) открыты, а `createBookRestrictedHandler` и `updateBookRestrictedHandler` нигде не подключены. На защите это всплывёт.
+9. **Ложные утверждения в [security_audit.md](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/security_audit.md).** Пункт 2 «Fixed Now» говорит, что create/update книг защищены. На деле маршруты в [app.go:254-463](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/app/app.go#L254-L463) открыты, а `createBookRestrictedHandler` и `updateBookRestrictedHandler` нигде не подключены. На защите это всплывёт.
 
 ## 2. Безопасность (P1)
 
@@ -103,7 +117,7 @@ _Дата анализа: 2026-12-01, коммит `f7fd4cb`._
   - Все POST/PUT/DELETE для books, categories, authors и copies регистрируются в группе. Если флаг включён, группа получает `AuthMiddleware()` и `RequireRole("librarian","admin")`.
   - Theme8 smoke-тест этот флаг не выставляет и останется зелёным. Документы должны честно описывать такое поведение.
   - Веб-формы (`POST/DELETE /books`) при включённом флаге тоже нужно закрыть.
-- **Timing-перебор пользователей.** Файл: [auth_handler.go:89-102](../internal/handler/auth_handler.go#L89-L102). Для неизвестного email ответ приходит сразу, для известного bcrypt занимает около 80 мс. Исправление: при отсутствии пользователя сравнивать с заранее посчитанным фиктивным хэшем.
+- **Timing-перебор пользователей.** Файл: [auth_handler.go:89-102](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/auth_handler.go#L89-L102). Для неизвестного email ответ приходит сразу, для известного bcrypt занимает около 80 мс. Исправление: при отсутствии пользователя сравнивать с заранее посчитанным фиктивным хэшем.
 - **Регистрация.**
   - `TrimSpace(password)` молча меняет пароль пользователя.
   - Нет ограничений длины. Пароль длиннее 72 байт даёт `bcrypt.ErrPasswordTooLong` и ответ 500. Нужна проверка 8..72 байт и `net/mail.ParseAddress` для email.
@@ -111,14 +125,14 @@ _Дата анализа: 2026-12-01, коммит `f7fd4cb`._
 - **JWT.**
   - Добавить `jwt.WithValidMethods([]string{"HS256"})` и `jwt.WithExpirationRequired()`.
   - Секрет читать один раз из конфига.
-  - Если `JWT_SECRET` пуст, `main` должен падать (`log.Fatal`), а не только писать в лог ([main.go:21](../cmd/api/main.go#L21)).
+  - Если `JWT_SECRET` пуст, `main` должен падать (`log.Fatal`), а не только писать в лог ([main.go:21](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/cmd/api/main.go#L21)).
 - **Нет способа создать первого admin**, потому что регистрация всегда выдаёт роль reader. Нужен bootstrap из `ADMIN_EMAIL`/`ADMIN_PASSWORD` при старте.
-- **HTTP-сервер без таймаутов.** [main.go:33](../cmd/api/main.go#L33) уязвим к slowloris (gosec G114). Нужен `http.Server{ReadHeaderTimeout: 5s, ...}` и graceful shutdown через `signal.NotifyContext` + `srv.Shutdown`.
+- **HTTP-сервер без таймаутов.** [main.go:33](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/cmd/api/main.go#L33) уязвим к slowloris (gosec G114). Нужен `http.Server{ReadHeaderTimeout: 5s, ...}` и graceful shutdown через `signal.NotifyContext` + `srv.Shutdown`.
 - **Cookie профиля.**
-  - Fallback-секрет `"libratrack-local-demo-secret"` в [render.go:135-141](../internal/handler/web/render.go#L135-L141): в release-режиме нужно хотя бы предупреждение.
+  - Fallback-секрет `"libratrack-local-demo-secret"` в [render.go:135-141](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/web/render.go#L135-L141): в release-режиме нужно хотя бы предупреждение.
   - Нужен флаг `Secure`.
   - Страница `/login` на самом деле форма профиля, а не вход. Рядом с настоящим JWT это сбивает с толку, лучше назвать её `/profile`.
-- **htmx с unpkg без SRI** ([layout.templ:11](../web/templates/layout.templ#L11)). Добавить `integrity` или положить файл в `web/static`. `/static/js/main.js` ([layout.templ:14](../web/templates/layout.templ#L14)) не существует и даёт 404 на каждой странице.
+- **htmx с unpkg без SRI** ([layout.templ:11](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/web/templates/layout.templ#L11)). Добавить `integrity` или положить файл в `web/static`. `/static/js/main.js` ([layout.templ:14](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/web/templates/layout.templ#L14)) не существует и даёт 404 на каждой странице.
 
 ## 3. Архитектура и чистота кода (P2)
 
@@ -159,8 +173,8 @@ _Дата анализа: 2026-12-01, коммит `f7fd4cb`._
 - Привести типы id к одному: модели используют `int`, а репозитории принимают `uint`.
 
 **3.4 Дубли.**
-- Ответ с ошибкой собирается по-разному: `writeError`, `writeAPIError`, неиспользуемый `respondError` и ещё около 20 inline-вызовов `gin.H{"error":...}` в auth и middleware. Нужен один хелпер в [handler/errors.go](../internal/handler/errors.go): файл обязателен, поэтому хелпер логично положить туда. Коды стоит вынести в константы.
-- Создание и обновление книги написано 4 раза: [app.go:257-316](../internal/app/app.go#L257-L316), [app.go:387-450](../internal/app/app.go#L387-L450) и две мёртвые копии в [auth_routes.go:64-194](../internal/app/auth_routes.go#L64-L194).
+- Ответ с ошибкой собирается по-разному: `writeError`, `writeAPIError`, неиспользуемый `respondError` и ещё около 20 inline-вызовов `gin.H{"error":...}` в auth и middleware. Нужен один хелпер в [handler/errors.go](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/errors.go): файл обязателен, поэтому хелпер логично положить туда. Коды стоит вынести в константы.
+- Создание и обновление книги написано 4 раза: [app.go:257-316](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/app/app.go#L257-L316), [app.go:387-450](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/app/app.go#L387-L450) и две мёртвые копии в [auth_routes.go:64-194](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/app/auth_routes.go#L64-L194).
 - Разбор пагинации написан дважды. Нужен один `ParsePagination` с безопасным от переполнения offset.
 - `parseID` (uint32, допускает 0) и `parsePathID` (Atoi, только >0) имеют разную семантику без явной причины.
 
@@ -170,30 +184,30 @@ _Дата анализа: 2026-12-01, коммит `f7fd4cb`._
 - `repository.Migrate()`, который ничего не делает;
 - `UpdateProfileRequest`, нигде не используется, хотя документы на него ссылаются;
 - `web.CreateBookPage` и `web.SearchBooks`, на них нет маршрутов;
-- пустой код `if b.CategoryID == 0 { b.CategoryID = 0 }` в [book.go:103-105](../internal/model/book.go#L103-L105);
-- недостижимую ветку `case` в [render.go:266](../internal/handler/web/render.go#L266);
+- пустой код `if b.CategoryID == 0 { b.CategoryID = 0 }` в [book.go:103-105](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/model/book.go#L103-L105);
+- недостижимую ветку `case` в [render.go:266](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/web/render.go#L266);
 - `.verify_swagger.go`;
-- `DeleteAuthor` в [authors.go:114-143](../internal/handler/web/authors.go#L114-L143): первый цикл всегда делает редирект, второй недостижим;
+- `DeleteAuthor` в [authors.go:114-143](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/web/authors.go#L114-L143): первый цикл всегда делает редирект, второй недостижим;
 - `CreateAuthor`: создаёт фейковую книгу «Author profile: X» с ISBN `AUTHOR-X`, а собственные тесты проекта требуют не показывать create/delete. Маршрут нужно убрать или переделать через `AuthorRepository`;
 - заглушки `/loans` и `/me/loans`: они возвращают фейковые 201 и `loan_created`, ничего не сохраняя. Лучше 501 Not Implemented или настоящая таблица loans.
 
 **3.6 Конфигурация.**
 - `os.Getenv` разбросан по 5 пакетам.
-- `NewDB` предпочитает `TEST_DATABASE_URL`, а миграции идут по `DATABASE_URL` ([db.go:13-19](../internal/repository/db.go#L13-L19)), так что приложение и миграции могут смотреть на разные БД.
+- `NewDB` предпочитает `TEST_DATABASE_URL`, а миграции идут по `DATABASE_URL` ([db.go:13-19](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/repository/db.go#L13-L19)), так что приложение и миграции могут смотреть на разные БД.
 - `main` передаёт `"migrations"` литералом, поэтому `MIGRATIONS_PATH` игнорируется.
 - Решение: пакет `internal/config` с функцией `Load()` и `NewDB(dsn)`.
 
 **3.7 Мелкие места.**
-- `mountSwagger` ищет файл в 5 каталогах на диске и читает его при каждом запросе через два одинаковых хендлера. Лучше `//go:embed`, как в [web/assets.go](../web/assets.go).
+- `mountSwagger` ищет файл в 5 каталогах на диске и читает его при каждом запросе через два одинаковых хендлера. Лучше `//go:embed`, как в [web/assets.go](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/web/assets.go).
 - 16 обёрток `func(c){h.X(c.Writer,c.Request)}`. Лучше `gin.WrapF`, а вместо ручного разбора пути (`parseBookIDFromRequestPath`, `parseAuthorNameFromPath`) использовать `c.Param`.
-- `renderComponent` ([render.go:154-165](../internal/handler/web/render.go#L154-L165)) пишет заголовок до рендера, а `http.Error` после ошибки — это superfluous WriteHeader. Нужно рендерить в `bytes.Buffer`.
+- `renderComponent` ([render.go:154-165](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/web/render.go#L154-L165)) пишет заголовок до рендера, а `http.Error` после ошибки — это superfluous WriteHeader. Нужно рендерить в `bytes.Buffer`.
 - Из-за `json:"books"` у `Author` и `Category` в ответе появляется `"books": null`.
 - GORM-теги `OnDelete:CASCADE` у `Author.Books` противоречат миграции, где стоит RESTRICT.
 
 ## 4. Производительность (P3)
 
-1. Список книг в режиме с БД загружает **всю** таблицу с Preload и режет её в Go ([app.go:343-370](../internal/app/app.go#L343-L370)). Лучше `Order("id").Limit().Offset()` в SQL: число SELECT останется постоянным, и проверка N+1 из theme8 пройдёт.
-2. `author_ids` проверяются одним запросом на каждого автора ([app.go:279-287](../internal/app/app.go#L279-L287)). Лучше дедупликация и один `Where("id IN ?", ids).Find(&authors)` со сравнением длины.
+1. Список книг в режиме с БД загружает **всю** таблицу с Preload и режет её в Go ([app.go:343-370](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/app/app.go#L343-L370)). Лучше `Order("id").Limit().Offset()` в SQL: число SELECT останется постоянным, и проверка N+1 из theme8 пройдёт.
+2. `author_ids` проверяются одним запросом на каждого автора ([app.go:279-287](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/app/app.go#L279-L287)). Лучше дедупликация и один `Where("id IN ?", ids).Find(&authors)` со сравнением длины.
 3. Создание книги делает `Create` (связи уже вставлены), затем `Association.Replace`, затем перечитывание — это лишние запросы, и всё без транзакции. Лучше `db.Transaction`, `Omit("Category")` и одно перечитывание.
 4. Предварительные SELECT на уникальность заменяются `TranslateError`: минус один запрос на каждую запись.
 5. `LOWER(email)` и `LOWER(name)` в WHERE не попадают в UNIQUE-индекс. Email и так приводится к нижнему регистру при регистрации, значит можно искать `email = ?`. Для категорий нужен уникальный индекс `LOWER(name)`.
@@ -217,9 +231,9 @@ _Дата анализа: 2026-12-01, коммит `f7fd4cb`._
 ## 6. Тесты
 
 - Пустые smoke-тесты стоит заменить настоящими:
-  - [book_handler_smoke_test.go](../internal/handler/book_handler_smoke_test.go) проверяет только `!= nil`;
-  - [copy_repository_test.go](../internal/repository/copy_repository_test.go) проверяет поведение с nil DB;
-  - [book_smoke_test.go](../internal/model/book_smoke_test.go) тестирует Legacy-хак.
+  - [book_handler_smoke_test.go](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/handler/book_handler_smoke_test.go) проверяет только `!= nil`;
+  - [copy_repository_test.go](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/repository/copy_repository_test.go) проверяет поведение с nil DB;
+  - [book_smoke_test.go](https://github.com/ArtKonon/7-RestAPI/blob/f7fd4cb/internal/model/book_smoke_test.go) тестирует Legacy-хак.
 - Добавить:
   - интеграционные тесты репозиториев на Postgres (`TEST_DATABASE_URL` + `RunMigrations`); theme8 эту переменную выставляет;
   - свои регрессионные тесты на граничные случаи скрытых тестов: огромный `page`, регистр фильтра, JSON на неизвестный маршрут, мусор после JSON-тела;
