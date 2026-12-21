@@ -1,0 +1,26 @@
+package partials
+
+import "strconv"
+
+// Pager describes one page of a long list. An empty address means that there is no such
+// page.
+type Pager struct {
+	Page     int
+	Previous string
+	Next     string
+}
+
+// PageLinks renders the links to the neighbors of a page. A list with one page has none.
+templ PageLinks(pager Pager) {
+	if pager.Previous != "" || pager.Next != "" {
+		<nav class="pager" aria-label="Pages">
+			if pager.Previous != "" {
+				<a class="button secondary" rel="prev" href={ pager.Previous }>Previous</a>
+			}
+			<span>Page { strconv.Itoa(pager.Page) }</span>
+			if pager.Next != "" {
+				<a class="button secondary" rel="next" href={ pager.Next }>Next</a>
+			}
+		</nav>
+	}
+}

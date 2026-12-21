@@ -17,8 +17,8 @@ how the two fit together.
   API, a session cookie for the web UI.
 - **Loans:** librarians lend and take back copies; readers see their own loans. A book
   with a copy on loan cannot be deleted.
-- **Web UI:** book list with live search, author index, create, edit and delete books,
-  rename authors, sign in, create an account.
+- **Web UI:** book and author lists with live search, 50 rows per page; create, edit
+  and delete books, edit authors, sign in, create an account.
 - **API reference:** OpenAPI 3 specification with Swagger UI at `/swagger/index.html`.
 - **Secure defaults:** only librarians and admins change the catalog, and the server
   does not start without a strong `JWT_SECRET`.
@@ -225,6 +225,12 @@ it is not part of the product.
   `Referrer-Policy: same-origin`. So all page behavior lives in `web/static/js`, and a
   test fails if a template adds an inline script, event handler or style attribute.
   Swagger UI has its own policy that also allows its CDN.
+- **Lists in the web UI.** After a save the list opens on the page that shows the
+  changed row. An author has an address with an id, because two authors can have the
+  same name. The live search replaces only the results, so the text in the field stays
+  while an answer is on its way. htmx gets a part of the page from the address of the
+  full page; every HTML answer has `Vary: HX-Request`, otherwise the Back button could
+  show that part as the page.
 - **Client address.** Gin trusts every proxy by default; LibraTrack trusts none unless
   `TRUSTED_PROXIES` names them, so a client cannot fake `X-Forwarded-For` to get
   around the limit or to write a false address to the log.
@@ -263,7 +269,8 @@ it is not part of the product.
   A role change or a removed account takes effect at once, but there is no way yet
   to end one session or to change a password.
 - There is no web page for account administration; roles change through the API.
-- The web book list and author index load the whole catalog; only the API paginates.
+- The book form takes the names of the authors. If two authors have the same name, a
+  new book gets the one that was added first; the API takes author ids.
 - Price is a `NUMERIC(10,2)` column but a `float64` in Go, rounded to cents.
 - Without JavaScript, browser validation messages use the language of the operating
   system.

@@ -1,9 +1,9 @@
 package web
 
 import (
+	"errors"
+	"log"
 	"net/http"
-	"sort"
-	"strconv"
 	"strings"
 
 	"libratrack/internal/model"
@@ -12,139 +12,129 @@ import (
 	pages "libratrack/web/templates/pages"
 )
 
-// AuthorsPage handles GET /authors?q=. Authors are collected from the books, so every
-// listed author has at least one book.
+// booksPerAuthor is the number of titles in a row of the author list.
+const booksPerAuthor = 10
+
+// AuthorsPage handles GET /authors?q=&page=. It lists the authors who have books. The
+// search matches the name, the bio and the book titles.
 func (h *Handler) AuthorsPage(w http.ResponseWriter, r *http.Request) {
-	query := searchQuery(r)
-	cards, err := h.authorCards(r)
+	list := parseListRequest(r, "/authors")
+	authors, err := h.repo.ListAuthors(r.Context(), repository.AuthorFilter{
+		Search: list.query, Offset: list.offset(), Limit: pageSize + 1,
+		BookLimit: booksPerAuthor + 1, // the extra book tells that there are more
+	})
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	filtered := make([]pages.AuthorCard, 0, len(cards))
-	for _, card := range cards {
-		if matchesAuthorQuery(card, query) {
-			filtered = append(filtered, card)
-		}
+	if len(authors) == 0 && list.page > 1 {
+		http.Redirect(w, r, list.address(1), http.StatusSeeOther)
+		return
+	}
+	authors, pager := cutPage(authors, list)
+	cards := make([]pages.AuthorCard, 0, len(authors))
+	for _, author := range authors {
+		cards = append(cards, toAuthorCard(author))
 	}
 	viewer := h.viewer(r)
-	h.renderPage(w, r, pages.AuthorsPage(filtered, viewer, query), pages.AuthorsContent(filtered, viewer, query), http.StatusOK)
+	h.renderPage(w, r, pages.AuthorsPage(cards, viewer, list.query, pager), pages.AuthorsContent(cards, viewer, list.query, pager), http.StatusOK)
 }
 
-// EditAuthorPage handles GET /authors/{name}/edit.
+func toAuthorCard(author model.Author) pages.AuthorCard {
+	card := pages.AuthorCard{ID: author.ID, Name: author.FullName, Bio: bioText(author)}
+	for i, book := range author.Books {
+		if i == booksPerAuthor {
+			card.AllBooks = listRequest{path: "/books", query: author.FullName}.address(1)
+			break
+		}
+		card.Books = append(card.Books, book.Title)
+	}
+	return card
+}
+
+// EditAuthorPage handles GET /authors/{id}/edit.
 func (h *Handler) EditAuthorPage(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimSpace(r.PathValue("name"))
-	cards, err := h.authorCards(r)
+	id, ok := pathID(r)
+	if !ok {
+		http.Error(w, "invalid author id", http.StatusBadRequest)
+		return
+	}
+	author, err := h.repo.GetAuthor(r.Context(), id)
+	if errors.Is(err, repository.ErrNotFound) {
+		http.Error(w, "author not found", http.StatusNotFound)
+		return
+	}
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	for _, card := range cards {
-		if card.Name == name {
-			viewer := h.viewer(r)
-			h.renderPage(w, r, pages.AuthorEditPage(card, viewer), pages.AuthorEditContent(card, viewer), http.StatusOK)
-			return
-		}
-	}
-	http.NotFound(w, r)
+	h.renderAuthorForm(w, r, pages.AuthorForm{ID: id, Name: author.FullName, Bio: bioText(author)}, http.StatusOK)
 }
 
-// UpdateAuthor handles POST /authors/{name}: it renames the author and sets the bio.
-// The hidden old_name field is preferred to the path, which may be encoded differently.
+// UpdateAuthor handles POST /authors/{id}: it changes the name and the bio of one
+// author. An invalid form is shown again with the error.
 func (h *Handler) UpdateAuthor(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		http.Error(w, "invalid author id", http.StatusBadRequest)
+		return
+	}
 	if !parseForm(w, r) {
 		return
 	}
-	oldName := strings.TrimSpace(r.FormValue("old_name"))
-	if oldName == "" {
-		oldName = strings.TrimSpace(r.PathValue("name"))
-	}
-	newName := strings.TrimSpace(r.FormValue("name"))
-	if oldName == "" || newName == "" {
-		http.Error(w, "author name is required", http.StatusBadRequest)
-		return
-	}
-	if err := validate.Text(newName, validate.MaxNameLength); err != nil {
-		http.Error(w, "author name "+err.Error(), http.StatusUnprocessableEntity)
+	form := parseAuthorForm(r)
+	form.ID = id
+	if form.Error != "" {
+		h.renderAuthorForm(w, r, form, http.StatusUnprocessableEntity)
 		return
 	}
 
-	var bio *string
-	if value := strings.TrimSpace(r.FormValue("bio")); value != "" {
-		if err := validate.Text(value, 0); err != nil {
-			http.Error(w, "bio "+err.Error(), http.StatusUnprocessableEntity)
-			return
-		}
-		bio = &value
-	}
-	changed, err := h.repo.RenameAuthor(r.Context(), oldName, newName, bio)
-	if err != nil {
+	err := h.repo.UpdateAuthor(r.Context(), id, form.Name, &form.Bio)
+	switch {
+	case errors.Is(err, repository.ErrNotFound):
+		http.Error(w, "author not found", http.StatusNotFound)
+		return
+	case errors.Is(err, repository.ErrInvalidValue):
+		form.Error = invalidValueMessage
+		h.renderAuthorForm(w, r, form, http.StatusUnprocessableEntity)
+		return
+	case err != nil:
 		serverError(w, err)
 		return
 	}
-	if changed == 0 {
-		http.NotFound(w, r)
-		return
-	}
-	http.Redirect(w, r, "/authors", http.StatusSeeOther)
-}
 
-func (h *Handler) authorCards(r *http.Request) ([]pages.AuthorCard, error) {
-	books, err := h.repo.List(r.Context(), repository.BookFilter{})
+	position, err := h.repo.AuthorPosition(r.Context(), id)
 	if err != nil {
-		return nil, err
+		log.Printf("web: position of author %d: %v", id, err) // the author is saved, so open page 1
 	}
-	return collectAuthorCards(books), nil
+	http.Redirect(w, r, rowAddress("/authors", pages.AuthorRowID(id), position), http.StatusSeeOther)
 }
 
-// collectAuthorCards groups books by author name, in order of first appearance.
-func collectAuthorCards(books []model.Book) []pages.AuthorCard {
-	byAuthor := make(map[string]*pages.AuthorCard)
-	order := make([]string, 0)
-	for _, book := range books {
-		for _, author := range book.Authors {
-			name := strings.TrimSpace(author.FullName)
-			if name == "" {
-				continue
-			}
-			card, exists := byAuthor[name]
-			if !exists {
-				card = &pages.AuthorCard{Name: name}
-				byAuthor[name] = card
-				order = append(order, name)
-			}
-			card.Books = append(card.Books, pages.AuthorBook{
-				ID:    book.ID,
-				Title: book.Title,
-				URL:   "/books/" + strconv.Itoa(book.ID) + "/edit",
-			})
-			if author.Bio != nil && strings.TrimSpace(*author.Bio) != "" {
-				card.Bio = strings.TrimSpace(*author.Bio)
-			}
-		}
-	}
-
-	cards := make([]pages.AuthorCard, 0, len(order))
-	for _, name := range order {
-		card := byAuthor[name]
-		sort.Slice(card.Books, func(i, j int) bool { return card.Books[i].Title < card.Books[j].Title })
-		cards = append(cards, *card)
-	}
-	return cards
+func (h *Handler) renderAuthorForm(w http.ResponseWriter, r *http.Request, form pages.AuthorForm, status int) {
+	viewer := h.viewer(r)
+	h.renderPage(w, r, pages.AuthorEditPage(form, viewer), pages.AuthorEditContent(form, viewer), status)
 }
 
-func matchesAuthorQuery(card pages.AuthorCard, query string) bool {
-	needle := strings.ToLower(strings.TrimSpace(query))
-	if needle == "" {
-		return true
+// parseAuthorForm reads the submitted form. Form.Error describes the first problem.
+func parseAuthorForm(r *http.Request) pages.AuthorForm {
+	form := pages.AuthorForm{
+		Name: strings.TrimSpace(r.FormValue("name")),
+		Bio:  strings.TrimSpace(r.FormValue("bio")),
 	}
-	if strings.Contains(strings.ToLower(card.Name), needle) || strings.Contains(strings.ToLower(card.Bio), needle) {
-		return true
+	if form.Name == "" {
+		form.Error = "Name is required."
+	} else if err := validate.Text(form.Name, validate.MaxNameLength); err != nil {
+		form.Error = "Name " + err.Error() + "."
+	} else if err := validate.Text(form.Bio, 0); err != nil {
+		form.Error = "Bio " + err.Error() + "."
 	}
-	for _, book := range card.Books {
-		if strings.Contains(strings.ToLower(book.Title), needle) {
-			return true
-		}
+	return form
+}
+
+// bioText returns the stored biography, or "" when there is none.
+func bioText(author model.Author) string {
+	if author.Bio == nil {
+		return ""
 	}
-	return false
+	return strings.TrimSpace(*author.Bio)
 }

@@ -13,9 +13,14 @@ type BookItem struct {
 	Price    string
 }
 
+// BookRowID is the HTML id of the row that shows a book.
+func BookRowID(id int) string {
+	return "book-row-" + strconv.Itoa(id)
+}
+
 // ItemRow renders one book. canEdit shows the edit and delete actions.
 templ ItemRow(item BookItem, canEdit bool) {
-	<tr id={ "book-row-" + strconv.Itoa(item.ID) }>
+	<tr id={ BookRowID(item.ID) }>
 		<td>{ item.Title }</td>
 		<td>{ item.ISBN }</td>
 		<td>{ item.Author }</td>

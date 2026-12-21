@@ -121,7 +121,7 @@ func TestProtectedWebRoutesSendAnonymousVisitorsToSignIn(t *testing.T) {
 		{method: http.MethodGet, path: "/books/new", location: "/login?next=%2Fbooks%2Fnew"},
 		{method: http.MethodGet, path: "/books/7/edit", location: "/login?next=%2Fbooks%2F7%2Fedit"},
 		{method: http.MethodPost, path: "/books", location: "/login"},
-		{method: http.MethodPost, path: "/authors/Jane%20Austen", location: "/login"},
+		{method: http.MethodPost, path: "/authors/7", location: "/login"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
@@ -195,7 +195,7 @@ func TestPagesHaveNoInlineScriptsOrStyles(t *testing.T) {
 
 	scriptTag := regexp.MustCompile(`<script[^>]*>`)
 	inlineAttr := regexp.MustCompile(`\s(on[a-z]+|style)\s*=`)
-	for _, path := range []string{"/", "/books", "/books/new", "/books/1/edit", "/authors", "/authors/Alan%20Donovan/edit", "/login", "/register"} {
+	for _, path := range []string{"/", "/books", "/books/new", "/books/1/edit", "/authors", "/authors/1/edit", "/login", "/register"} {
 		t.Run(path, func(t *testing.T) {
 			res := httptest.NewRecorder()
 			router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))

@@ -219,11 +219,11 @@ func registerWebRoutes(router *gin.Engine, h *webhandler.Handler) {
 
 	pages.GET("/books/new", wrap(h.RequireEditor(h.NewBookPage)))
 	pages.GET("/books/:id/edit", wrap(h.RequireEditor(h.EditBookPage)))
-	pages.GET("/authors/:name/edit", wrap(h.RequireEditor(h.EditAuthorPage)))
+	pages.GET("/authors/:id/edit", wrap(h.RequireEditor(h.EditAuthorPage)))
 	pages.POST("/books", wrap(h.RequireEditor(h.CreateBook)))
 	pages.POST("/books/:id", wrap(h.RequireEditor(h.UpdateBook)))
 	pages.DELETE("/books/:id", wrap(h.RequireEditor(h.DeleteBook)))
-	pages.POST("/authors/:name", wrap(h.RequireEditor(h.UpdateAuthor)))
+	pages.POST("/authors/:id", wrap(h.RequireEditor(h.UpdateAuthor)))
 }
 
 // crossOriginGuard rejects state-changing requests that a browser sends from another

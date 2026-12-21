@@ -74,12 +74,7 @@ func TestUpdateAuthorPropagatesToBooks(t *testing.T) {
 	mustCreate(t, repo, book)
 
 	h := NewHandler(repo)
-	res := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/authors/Arthur%20Conan%20Doyle", strings.NewReader("old_name=Arthur+Conan+Doyle&name=Sir+Arthur+Conan+Doyle&bio=Updated+bio."))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.SetPathValue("name", "Arthur Conan Doyle")
-
-	h.UpdateAuthor(res, req)
+	res := submitForm(h.UpdateAuthor, "/authors/1", 1, url.Values{"name": {"Sir Arthur Conan Doyle"}, "bio": {"Updated bio."}})
 	if res.Code != http.StatusSeeOther {
 		t.Fatalf("expected redirect 303, got %d", res.Code)
 	}
@@ -126,28 +121,13 @@ func stringPtr(s string) *string {
 	return &s
 }
 
-func TestUpdateUnknownAuthorReturns404(t *testing.T) {
-	h := NewHandler(repository.NewInMemoryBookRepository())
-	res := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/authors/Nobody", strings.NewReader("old_name=Nobody&name=Somebody"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	h.UpdateAuthor(res, req)
-	if res.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for an unknown author, got %d", res.Code)
-	}
-}
-
 // Saving the form of an author without a biography must not store a placeholder.
 func TestEditAuthorShowsTheStoredBioOnly(t *testing.T) {
 	repo := repository.NewInMemoryBookRepository()
 	mustCreate(t, repo, model.Book{Title: "Dune", ISBN: "1", Category: model.Category{Name: "SF"}, Authors: []model.Author{{FullName: "Frank Herbert"}}})
 	h := NewHandler(repo)
 
-	req := httptest.NewRequest(http.MethodGet, "/authors/Frank%20Herbert/edit", nil)
-	req.SetPathValue("name", "Frank Herbert")
-	res := httptest.NewRecorder()
-	h.EditAuthorPage(res, req)
+	res := openPage(h.EditAuthorPage, "/authors/1/edit", 1)
 	if !strings.Contains(res.Body.String(), `rows="6"></textarea>`) {
 		t.Fatalf("the bio field of an author without a bio must be empty, got: %s", res.Body.String())
 	}
@@ -159,22 +139,32 @@ func TestEditAuthorShowsTheStoredBioOnly(t *testing.T) {
 	}
 }
 
-func TestUpdateAuthorRejectsTextTheDatabaseCannotStore(t *testing.T) {
-	tests := map[string]url.Values{
-		"long name":          {"old_name": {"Frank Herbert"}, "name": {strings.Repeat("x", 256)}},
-		"null character":     {"old_name": {"Frank Herbert"}, "name": {"Frank\x00Herbert"}},
-		"null character bio": {"old_name": {"Frank Herbert"}, "name": {"Frank Herbert"}, "bio": {"a\x00b"}},
+// A rejected form comes back with the error and the submitted text, and changes nothing.
+func TestUpdateAuthorRejectsInvalidFormAndKeepsInput(t *testing.T) {
+	tests := []struct {
+		name    string
+		form    url.Values
+		wantErr string
+	}{
+		{name: "no name", form: url.Values{"name": {" "}, "bio": {"Wrote Dune."}}, wantErr: "Name is required."},
+		{name: "long name", form: url.Values{"name": {strings.Repeat("x", 256)}, "bio": {"Wrote Dune."}}, wantErr: "Name must be at most 255 characters long."},
+		{name: "null character in the name", form: url.Values{"name": {"Frank\x00Herbert"}, "bio": {"Wrote Dune."}}, wantErr: "Name must not contain a null character."},
+		{name: "null character in the bio", form: url.Values{"name": {"Frank Herbert"}, "bio": {"Wrote Dune.\x00"}}, wantErr: "Bio must not contain a null character."},
 	}
-	for name, form := range tests {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			repo := repository.NewInMemoryBookRepository()
 			mustCreate(t, repo, model.Book{Title: "Dune", ISBN: "1", Category: model.Category{Name: "SF"}, Authors: []model.Author{{FullName: "Frank Herbert"}}})
-			res := httptest.NewRecorder()
 
-			NewHandler(repo).UpdateAuthor(res, postForm("/authors/Frank%20Herbert", form))
+			res := submitForm(NewHandler(repo).UpdateAuthor, "/authors/1", 1, tt.form)
 
 			if res.Code != http.StatusUnprocessableEntity {
 				t.Fatalf("status = %d, want 422", res.Code)
+			}
+			for _, want := range []string{tt.wantErr, "Wrote Dune.", `action="/authors/1"`} {
+				if !strings.Contains(res.Body.String(), want) {
+					t.Fatalf("the form has no %q: %s", want, res.Body.String())
+				}
 			}
 			if book, _ := repo.GetByID(context.Background(), 1); book.Authors[0].FullName != "Frank Herbert" || book.Authors[0].Bio != nil {
 				t.Fatalf("a rejected form must change nothing, got %+v", book.Authors[0])

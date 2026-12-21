@@ -165,8 +165,23 @@ code {
   background: #f8fbff;
 }
 
+/* The row that was just saved: its id is in the address. */
+.book-table tbody tr:target {
+  background: var(--primary-soft);
+}
+
 .book-table .muted-text {
   color: var(--muted);
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  margin-top: 20px;
+  color: var(--muted);
+  font-weight: 600;
 }
 
 .actions {

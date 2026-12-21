@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -12,14 +13,18 @@ import (
 	"libratrack/internal/model"
 )
 
-// InMemoryBookRepository keeps books in a map guarded by a RWMutex. Books are copied
+// InMemoryBookRepository keeps books and authors behind a RWMutex. Records are copied
 // deeply on the way in and out, so callers never share memory with the store.
 // Ids start at 1 and are never reused.
 type InMemoryBookRepository struct {
-	mu     sync.RWMutex
+	mu sync.RWMutex
+	// books holds only the ids of the authors; load adds their current records.
 	books  map[int]model.Book
 	order  []int // ids in ascending order; ids only grow, so appending keeps it sorted
 	nextID int
+	// authors[n-1] is the author with id n. As in PostgreSQL, an author stays when the
+	// last book is deleted.
+	authors []model.Author
 }
 
 var _ BookRepository = (*InMemoryBookRepository)(nil)
@@ -36,7 +41,12 @@ func (r *InMemoryBookRepository) Create(_ context.Context, book model.Book) (mod
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	authors, err := r.resolveAuthors(book.Authors)
+	if err != nil {
+		return model.Book{}, err
+	}
 	book = cloneBook(book)
+	book.Authors = authors
 	book.ID = r.nextID
 	r.nextID++
 	now := time.Now().UTC()
@@ -47,7 +57,7 @@ func (r *InMemoryBookRepository) Create(_ context.Context, book model.Book) (mod
 
 	r.books[book.ID] = book
 	r.order = append(r.order, book.ID)
-	return cloneBook(book), nil
+	return r.load(book), nil
 }
 
 func (r *InMemoryBookRepository) GetByID(_ context.Context, id int) (model.Book, error) {
@@ -58,7 +68,7 @@ func (r *InMemoryBookRepository) GetByID(_ context.Context, id int) (model.Book,
 	if !ok {
 		return model.Book{}, ErrNotFound
 	}
-	return cloneBook(book), nil
+	return r.load(book), nil
 }
 
 func (r *InMemoryBookRepository) Update(_ context.Context, id int, book model.Book) (model.Book, error) {
@@ -69,7 +79,12 @@ func (r *InMemoryBookRepository) Update(_ context.Context, id int, book model.Bo
 	if !ok {
 		return model.Book{}, ErrNotFound
 	}
+	authors, err := r.resolveAuthors(book.Authors)
+	if err != nil {
+		return model.Book{}, err
+	}
 	book = cloneBook(book)
+	book.Authors = authors
 	book.ID = id
 	book.CreatedAt = old.CreatedAt
 	book.UpdatedAt = time.Now().UTC()
@@ -78,7 +93,7 @@ func (r *InMemoryBookRepository) Update(_ context.Context, id int, book model.Bo
 	}
 
 	r.books[id] = book
-	return cloneBook(book), nil
+	return r.load(book), nil
 }
 
 func (r *InMemoryBookRepository) Delete(_ context.Context, id int) error {
@@ -104,7 +119,7 @@ func (r *InMemoryBookRepository) List(_ context.Context, filter BookFilter) ([]m
 	skipped := 0
 	for _, id := range r.order {
 		book := r.books[id]
-		if !matches(book, filter) {
+		if !r.matches(book, filter) {
 			continue
 		}
 		if skipped < filter.Offset {
@@ -114,56 +129,172 @@ func (r *InMemoryBookRepository) List(_ context.Context, filter BookFilter) ([]m
 		if filter.Limit > 0 && len(out) == filter.Limit {
 			break
 		}
-		out = append(out, cloneBook(book))
+		out = append(out, r.load(book))
 	}
 	return out, nil
 }
 
-func (r *InMemoryBookRepository) RenameAuthor(_ context.Context, oldName, newName string, bio *string) (int, error) {
+func (r *InMemoryBookRepository) BookPosition(_ context.Context, id int) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return sort.SearchInts(r.order, id+1), nil
+}
+
+func (r *InMemoryBookRepository) ListAuthors(_ context.Context, filter AuthorFilter) ([]model.Author, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	titles := r.titlesByAuthor()
+	out := make([]model.Author, 0)
+	skipped := 0
+	for _, author := range r.authors {
+		author.Books = titles[author.ID]
+		if len(author.Books) == 0 || !matchesAuthor(author, filter.Search) {
+			continue
+		}
+		if skipped < filter.Offset {
+			skipped++
+			continue
+		}
+		if filter.Limit > 0 && len(out) == filter.Limit {
+			break
+		}
+		if filter.BookLimit > 0 && len(author.Books) > filter.BookLimit {
+			author.Books = author.Books[:filter.BookLimit]
+		}
+		author.Bio = clonePtr(author.Bio)
+		out = append(out, author)
+	}
+	return out, nil
+}
+
+func (r *InMemoryBookRepository) AuthorPosition(_ context.Context, id int) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	position := 0
+	for authorID := range r.titlesByAuthor() {
+		if authorID <= id {
+			position++
+		}
+	}
+	return position, nil
+}
+
+func (r *InMemoryBookRepository) GetAuthor(_ context.Context, id int) (model.Author, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if id < 1 || id > len(r.authors) {
+		return model.Author{}, ErrNotFound
+	}
+	author := r.authors[id-1]
+	author.Bio = clonePtr(author.Bio)
+	return author, nil
+}
+
+func (r *InMemoryBookRepository) UpdateAuthor(_ context.Context, id int, name string, bio *string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	bio = normalizeBio(bio)
-	changed := 0
-	now := time.Now().UTC()
-	for _, id := range r.order {
-		book := r.books[id]
-		touched := false
-		for i := range book.Authors {
-			if book.Authors[i].FullName != oldName {
-				continue
-			}
-			// book is a value copy, but its Authors slice is shared with the stored
-			// book, so build a fresh slice before changing anything.
-			if !touched {
-				book = cloneBook(book)
-				touched = true
-			}
-			book.Authors[i].FullName = newName
-			book.Authors[i].Bio = clonePtr(bio)
-			changed++
-		}
-		if touched {
-			book.UpdatedAt = now
-			r.books[id] = book
-		}
+	if id < 1 || id > len(r.authors) {
+		return ErrNotFound
 	}
-	return changed, nil
+	author := &r.authors[id-1]
+	author.FullName, author.Bio, author.UpdatedAt = name, normalizeBio(bio), time.Now().UTC()
+	return nil
 }
 
-func matches(book model.Book, filter BookFilter) bool {
+// resolveAuthors turns the authors of a book into references that hold only an id, and
+// adds the missing records. It follows the rules in the description of BookRepository.
+func (r *InMemoryBookRepository) resolveAuthors(authors []model.Author) ([]model.Author, error) {
+	for _, author := range authors {
+		blank := author.ID == 0 && strings.TrimSpace(author.FullName) == ""
+		if blank || author.ID < 0 || author.ID > len(r.authors) {
+			return nil, ErrInvalidReference
+		}
+	}
+	refs := make([]model.Author, 0, len(authors))
+	for _, author := range authors {
+		id := author.ID
+		if id == 0 {
+			id = r.findOrCreateAuthor(strings.TrimSpace(author.FullName), normalizeBio(author.Bio))
+		}
+		if !slices.ContainsFunc(refs, func(ref model.Author) bool { return ref.ID == id }) {
+			refs = append(refs, model.Author{ID: id})
+		}
+	}
+	return refs, nil
+}
+
+// findOrCreateAuthor returns the id of the author with exactly this name. As in
+// PostgreSQL, only a given bio replaces the stored one.
+func (r *InMemoryBookRepository) findOrCreateAuthor(name string, bio *string) int {
+	now := time.Now().UTC()
+	for i := range r.authors {
+		author := &r.authors[i]
+		if author.FullName != name {
+			continue
+		}
+		if bio != nil {
+			author.Bio, author.UpdatedAt = bio, now
+		}
+		return author.ID
+	}
+	id := len(r.authors) + 1
+	r.authors = append(r.authors, model.Author{ID: id, FullName: name, Bio: bio, CreatedAt: now, UpdatedAt: now})
+	return id
+}
+
+// load returns a copy of a stored book with the current records of its authors.
+func (r *InMemoryBookRepository) load(book model.Book) model.Book {
+	book = cloneBook(book)
+	for i, ref := range book.Authors {
+		book.Authors[i] = r.authors[ref.ID-1]
+		book.Authors[i].Bio = clonePtr(book.Authors[i].Bio)
+	}
+	return book
+}
+
+// titlesByAuthor returns the id and the title of all books of every author who has
+// books, ordered by title.
+func (r *InMemoryBookRepository) titlesByAuthor() map[int][]model.Book {
+	titles := make(map[int][]model.Book)
+	for _, id := range r.order {
+		book := r.books[id]
+		for _, ref := range book.Authors {
+			titles[ref.ID] = append(titles[ref.ID], model.Book{ID: id, Title: book.Title})
+		}
+	}
+	for _, books := range titles {
+		sort.SliceStable(books, func(i, j int) bool { return books[i].Title < books[j].Title })
+	}
+	return titles
+}
+
+func (r *InMemoryBookRepository) matches(book model.Book, filter BookFilter) bool {
 	if filter.Category != "" && book.Category.Name != filter.Category {
 		return false
 	}
 	if filter.CategoryID > 0 && book.CategoryID != filter.CategoryID {
 		return false
 	}
-	if search := strings.ToLower(strings.TrimSpace(filter.Search)); search != "" {
-		return strings.Contains(strings.ToLower(book.Title), search) ||
-			strings.Contains(strings.ToLower(book.AuthorNames()), search) ||
-			strings.Contains(strings.ToLower(book.Category.Name), search)
-	}
-	return true
+	return contains(book.Title, filter.Search) || contains(book.Category.Name, filter.Search) ||
+		slices.ContainsFunc(book.Authors, func(ref model.Author) bool {
+			return contains(r.authors[ref.ID-1].FullName, filter.Search)
+		})
+}
+
+func matchesAuthor(author model.Author, search string) bool {
+	return contains(author.FullName, search) || (author.Bio != nil && contains(*author.Bio, search)) ||
+		slices.ContainsFunc(author.Books, func(book model.Book) bool { return contains(book.Title, search) })
+}
+
+// contains reports whether text has search in it, ignoring case. A blank search is in
+// every text.
+func contains(text, search string) bool {
+	return strings.Contains(strings.ToLower(text), strings.ToLower(strings.TrimSpace(search)))
 }
 
 // cloneBook returns a copy of book that shares no slices or pointers with it.

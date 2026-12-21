@@ -4,7 +4,7 @@ Scope: the server started with `go run ./cmd/api` (`app.NewRouterWithDB`): the J
 API, the web UI, configuration and the database layer. The in-memory course router
 (`app.NewRouter`) has no accounts and is out of scope.
 
-Date: 2026-12-22. Code: the changes after commit `d9d9f49`. The access rules are in
+Date: 2026-12-22. Code: the changes after commit `3d453eb`. The access rules are in
 [security_design.txt](security_design.txt).
 
 Status values: **Fixed** (the code closes the issue, and a test checks it where a test
@@ -50,6 +50,7 @@ trade-off, kept on purpose).
 | 33 | Line breaks from the address reach the request log | Low | Open |
 | 34 | Compose opens the PostgreSQL port on every interface | Low | Open |
 | 35 | No automatic check for vulnerable dependencies | Low | Open |
+| 36 | The email of the user stayed in the browser after sign-out | Low | Fixed |
 
 ## Fixed
 
@@ -294,6 +295,16 @@ trade-off, kept on purpose).
 - Tests: `TestPostgresUserRepository_KeepsTheLastAdmin`,
   `TestPostgresUserRepository_ParallelDemotionsKeepAnAdmin`,
   `TestUpdateRole_ExplainsTheLastAdministrator`.
+
+### 36. The email of the user stayed in the browser after sign-out
+- Severity: Low. Status: Fixed (2026-12-22).
+- Finding: the live search made htmx save copies of the visited pages in `localStorage`.
+  A page of a signed-in user shows the email and the role. The copies stayed after
+  sign-out, so the next person at a shared computer could read them.
+- Fix: the history cache of htmx is off (`historyCacheSize` in
+  `web/templates/layout.templ`). The first search after the update deletes old copies.
+- Tests: `TestPagesLeaveNoCopiesInTheBrowser`. Checked in Chrome before and after the
+  change.
 
 ## Accepted
 

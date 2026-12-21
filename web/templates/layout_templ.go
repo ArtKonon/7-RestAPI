@@ -68,8 +68,9 @@ func Base(title string, content templ.Component) templ.Component {
 	})
 }
 
-// htmxConfig turns off the <style> element htmx would add for request indicators: the
-// Content-Security-Policy allows styles only from /static, and no page uses them.
-const htmxConfig = `{"includeIndicatorStyles":false}`
+// htmxConfig turns off two things that no page needs. The <style> element for request
+// indicators is not allowed by the Content-Security-Policy. The history cache would keep
+// copies of the pages, with the email of the user, in localStorage after signing out.
+const htmxConfig = `{"includeIndicatorStyles":false,"historyCacheSize":0}`
 
 var _ = templruntime.GeneratedTemplate

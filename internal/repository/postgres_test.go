@@ -474,27 +474,6 @@ func TestPostgresBookRepository_ListFiltersAndPages(t *testing.T) {
 	}
 }
 
-func TestPostgresBookRepository_RenameAuthor(t *testing.T) {
-	tx := newTx(t)
-	ctx := context.Background()
-	books := repository.NewGormBookRepository(tx)
-	author := mustAuthor(t, tx, "Repo Test Old Name", nil)
-
-	bio := "New biography."
-	changed, err := books.RenameAuthor(ctx, "Repo Test Old Name", "Repo Test New Name", &bio)
-	if err != nil || changed != 1 {
-		t.Fatalf("RenameAuthor = %d, %v; want 1, nil", changed, err)
-	}
-	got, err := repository.NewAuthorRepository(tx).GetByID(ctx, author.ID)
-	if err != nil || got.FullName != "Repo Test New Name" || got.Bio == nil || *got.Bio != bio {
-		t.Fatalf("author after rename = %+v, %v", got, err)
-	}
-	changed, err = books.RenameAuthor(ctx, "Repo Test Nobody", "Somebody", nil)
-	if err != nil || changed != 0 {
-		t.Fatalf("RenameAuthor of an unknown author = %d, %v; want 0, nil", changed, err)
-	}
-}
-
 func TestPostgresCategoryRepository(t *testing.T) {
 	tx := newTx(t)
 	ctx := context.Background()

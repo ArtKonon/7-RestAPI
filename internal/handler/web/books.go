@@ -2,8 +2,10 @@ package web
 
 import (
 	"errors"
+	"log"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,27 +16,27 @@ import (
 	"libratrack/web/templates/partials"
 )
 
-// ListBooksPage handles GET /books?q=. The search matches title, author and category.
+// ListBooksPage handles GET /books?q=&page=. The search matches title, author and category.
 func (h *Handler) ListBooksPage(w http.ResponseWriter, r *http.Request) {
-	query := searchQuery(r)
-	books, err := h.repo.List(r.Context(), repository.BookFilter{Search: query})
+	list := parseListRequest(r, "/books")
+	books, err := h.repo.List(r.Context(), repository.BookFilter{
+		Search: list.query, Offset: list.offset(), Limit: pageSize + 1,
+	})
 	if err != nil {
 		serverError(w, err)
 		return
 	}
+	if len(books) == 0 && list.page > 1 {
+		http.Redirect(w, r, list.address(1), http.StatusSeeOther)
+		return
+	}
+	books, pager := cutPage(books, list)
 	items := make([]partials.BookItem, 0, len(books))
 	for _, book := range books {
 		items = append(items, toBookItem(book))
 	}
 	viewer := h.viewer(r)
-	h.renderPage(w, r, pages.BooksPage(items, viewer, query), pages.BooksContent(items, viewer, query), http.StatusOK)
-}
-
-// searchQuery returns the trimmed ?q= value without the characters that PostgreSQL
-// rejects (a null character, invalid UTF-8), so any address gives a page.
-func searchQuery(r *http.Request) string {
-	query := strings.ReplaceAll(r.URL.Query().Get("q"), "\x00", "")
-	return strings.TrimSpace(strings.ToValidUTF8(query, ""))
+	h.renderPage(w, r, pages.BooksPage(items, viewer, list.query, pager), pages.BooksContent(items, viewer, list.query, pager), http.StatusOK)
 }
 
 // NewBookPage handles GET /books/new.
@@ -53,16 +55,17 @@ func (h *Handler) CreateBook(w http.ResponseWriter, r *http.Request) {
 		h.renderBookForm(w, r, form, "Create book", http.StatusUnprocessableEntity)
 		return
 	}
-	if _, err := h.repo.Create(r.Context(), newBookFromForm(form)); err != nil {
+	book, err := h.repo.Create(r.Context(), newBookFromForm(form))
+	if err != nil {
 		h.renderBookFormError(w, r, form, "Create book", err)
 		return
 	}
-	http.Redirect(w, r, "/books", http.StatusSeeOther)
+	h.redirectToBook(w, r, book.ID)
 }
 
 // EditBookPage handles GET /books/{id}/edit.
 func (h *Handler) EditBookPage(w http.ResponseWriter, r *http.Request) {
-	id, ok := bookID(r)
+	id, ok := pathID(r)
 	if !ok {
 		http.Error(w, "invalid book id", http.StatusBadRequest)
 		return
@@ -82,7 +85,7 @@ func (h *Handler) EditBookPage(w http.ResponseWriter, r *http.Request) {
 // UpdateBook handles POST /books/{id}. Fields the form does not show (published year,
 // description) keep their stored values.
 func (h *Handler) UpdateBook(w http.ResponseWriter, r *http.Request) {
-	id, ok := bookID(r)
+	id, ok := pathID(r)
 	if !ok {
 		http.Error(w, "invalid book id", http.StatusBadRequest)
 		return
@@ -112,12 +115,21 @@ func (h *Handler) UpdateBook(w http.ResponseWriter, r *http.Request) {
 		h.renderBookFormError(w, r, form, "Edit book", err)
 		return
 	}
-	http.Redirect(w, r, "/books", http.StatusSeeOther)
+	h.redirectToBook(w, r, id)
+}
+
+// redirectToBook opens the page of the list that shows a saved book.
+func (h *Handler) redirectToBook(w http.ResponseWriter, r *http.Request, id int) {
+	position, err := h.repo.BookPosition(r.Context(), id)
+	if err != nil {
+		log.Printf("web: position of book %d: %v", id, err) // the book is saved, so open page 1
+	}
+	http.Redirect(w, r, rowAddress("/books", partials.BookRowID(id), position), http.StatusSeeOther)
 }
 
 // DeleteBook handles DELETE /books/{id}. htmx removes the table row on 200.
 func (h *Handler) DeleteBook(w http.ResponseWriter, r *http.Request) {
-	id, ok := bookID(r)
+	id, ok := pathID(r)
 	if !ok {
 		http.Error(w, "invalid book id", http.StatusBadRequest)
 		return
@@ -157,19 +169,13 @@ func (h *Handler) renderBookFormError(w http.ResponseWriter, r *http.Request, fo
 		form.Error = "Author and category are required."
 		h.renderBookForm(w, r, form, title, http.StatusUnprocessableEntity)
 	case errors.Is(err, repository.ErrInvalidValue):
-		form.Error = "One of the values is too long or has characters that cannot be stored."
+		form.Error = invalidValueMessage
 		h.renderBookForm(w, r, form, title, http.StatusUnprocessableEntity)
 	case errors.Is(err, repository.ErrNotFound):
 		http.Error(w, "book not found", http.StatusNotFound)
 	default:
 		serverError(w, err)
 	}
-}
-
-// bookID reads the {id} path value, which app.registerWebRoutes copies from gin.
-func bookID(r *http.Request) (int, bool) {
-	id, err := strconv.Atoi(r.PathValue("id"))
-	return id, err == nil && id > 0
 }
 
 // parseBookForm reads the submitted form. Form.Error describes the first problem.
@@ -251,8 +257,22 @@ func applyBookForm(book *model.Book, form partials.BookForm) {
 		book.Category = model.Category{Name: form.Category}
 	}
 	if form.Author != book.AuthorNames() {
-		book.Authors = authorsByName(splitAuthors(form.Author))
+		book.Authors = replaceAuthors(book.Authors, splitAuthors(form.Author))
 	}
+}
+
+// replaceAuthors returns the authors with the given names. An author who is in current
+// already keeps the record: the lookup by name could find another author of that name.
+func replaceAuthors(current []model.Author, names []string) []model.Author {
+	authors := authorsByName(names)
+	current = slices.Clone(current)
+	for i, name := range names {
+		if j := slices.IndexFunc(current, func(a model.Author) bool { return a.FullName == name }); j >= 0 {
+			authors[i] = current[j]
+			current = slices.Delete(current, j, j+1)
+		}
+	}
+	return authors
 }
 
 func toBookForm(book model.Book) partials.BookForm {

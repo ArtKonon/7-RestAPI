@@ -226,7 +226,7 @@ func TestLoginLimitHoldsForParallelGuesses(t *testing.T) {
 func TestFormsAreLimitedInSize(t *testing.T) {
 	h := NewHandler(repository.NewInMemoryBookRepository(), WithAccounts(newAccounts(t)))
 	handlers := map[string]http.HandlerFunc{
-		"/login": h.Login, "/register": h.Register, "/books": h.CreateBook, "/books/1": h.UpdateBook, "/authors/a": h.UpdateAuthor,
+		"/login": h.Login, "/register": h.Register, "/books": h.CreateBook, "/books/1": h.UpdateBook, "/authors/1": h.UpdateAuthor,
 	}
 	for target, handle := range handlers {
 		t.Run(target, func(t *testing.T) {

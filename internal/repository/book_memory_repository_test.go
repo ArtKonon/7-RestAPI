@@ -148,40 +148,6 @@ func TestInMemoryBookRepository_DoesNotShareMemory(t *testing.T) {
 	}
 }
 
-func TestInMemoryBookRepository_RenameAuthor(t *testing.T) {
-	ctx := context.Background()
-	repo := repository.NewInMemoryBookRepository()
-	for _, book := range []model.Book{
-		memoryBook("Go", "Programming", "Brian Kernighan", "Alan Donovan"),
-		memoryBook("K&R", "Programming", "Brian Kernighan"),
-		memoryBook("Dune", "Fiction", "Frank Herbert"),
-	} {
-		if _, err := repo.Create(ctx, book); err != nil {
-			t.Fatalf("Create: %v", err)
-		}
-	}
-
-	bio := "  Co-author of The C Programming Language.  "
-	changed, err := repo.RenameAuthor(ctx, "Brian Kernighan", "Brian W. Kernighan", &bio)
-	if err != nil || changed != 2 {
-		t.Fatalf("RenameAuthor = %d, %v; want 2, nil", changed, err)
-	}
-	books, err := repo.List(ctx, repository.BookFilter{Search: "Brian W. Kernighan"})
-	if err != nil || len(books) != 2 {
-		t.Fatalf("books of the renamed author = %d, %v; want 2", len(books), err)
-	}
-	for _, author := range books[1].Authors {
-		if author.FullName == "Brian W. Kernighan" && (author.Bio == nil || *author.Bio != "Co-author of The C Programming Language.") {
-			t.Fatalf("bio was not trimmed and stored: %v", author.Bio)
-		}
-	}
-
-	changed, err = repo.RenameAuthor(ctx, "Nobody", "Somebody", nil)
-	if err != nil || changed != 0 {
-		t.Fatalf("RenameAuthor of an unknown author = %d, %v; want 0, nil", changed, err)
-	}
-}
-
 func TestInMemoryBookRepository_ConcurrentAccess(t *testing.T) {
 	ctx := context.Background()
 	repo := repository.NewInMemoryBookRepository()
@@ -208,8 +174,12 @@ func TestInMemoryBookRepository_ConcurrentAccess(t *testing.T) {
 					t.Errorf("List: %v", err)
 					return
 				}
-				if _, err := repo.RenameAuthor(ctx, "Frank Herbert", "Frank Herbert", nil); err != nil {
-					t.Errorf("RenameAuthor: %v", err)
+				if err := repo.UpdateAuthor(ctx, seed.Authors[0].ID, "Alan A. A. Donovan", nil); err != nil {
+					t.Errorf("UpdateAuthor: %v", err)
+					return
+				}
+				if _, err := repo.ListAuthors(ctx, repository.AuthorFilter{Search: "seed", Limit: 10}); err != nil {
+					t.Errorf("ListAuthors: %v", err)
 					return
 				}
 			}

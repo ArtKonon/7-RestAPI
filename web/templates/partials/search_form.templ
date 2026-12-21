@@ -1,0 +1,25 @@
+package partials
+
+// SearchForm searches a list while the visitor types. The answer replaces only #results,
+// so the field keeps its text and focus. The address follows the search, but the browser
+// history gets no new entries: otherwise every pause in typing would be one more step
+// for the Back button.
+templ SearchForm(path string, placeholder string, query string) {
+	<div class="toolbar">
+		<form
+			class="search-form"
+			action={ path }
+			method="get"
+			hx-get={ path }
+			hx-trigger="input changed delay:250ms"
+			hx-target="#results"
+			hx-select="#results"
+			hx-swap="outerHTML"
+			hx-replace-url="true"
+		>
+			<label for="q">Search</label>
+			<input id="q" name="q" type="text" placeholder={ placeholder } value={ query }/>
+			<button class="button secondary" type="submit">Apply</button>
+		</form>
+	</div>
+}

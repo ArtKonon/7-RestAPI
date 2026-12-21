@@ -5,11 +5,11 @@ import (
 	"libratrack/web/templates/partials"
 )
 
-templ BooksPage(items []partials.BookItem, viewer partials.Viewer, query string) {
-	@layout.Base("Books", BooksContent(items, viewer, query))
+templ BooksPage(items []partials.BookItem, viewer partials.Viewer, query string, pager partials.Pager) {
+	@layout.Base("Books", BooksContent(items, viewer, query, pager))
 }
 
-templ BooksContent(items []partials.BookItem, viewer partials.Viewer, query string) {
+templ BooksContent(items []partials.BookItem, viewer partials.Viewer, query string, pager partials.Pager) {
 	<main class="container">
 		@partials.MainNav("books", viewer)
 		<header class="topbar">
@@ -22,38 +22,36 @@ templ BooksContent(items []partials.BookItem, viewer partials.Viewer, query stri
 			}
 		</header>
 
-		<div class="toolbar">
-			<form class="search-form" action="/books" method="get" hx-get="/books" hx-trigger="input changed delay:250ms" hx-select="main" hx-target="body" hx-swap="innerHTML" hx-push-url="true">
-				<label for="q">Search</label>
-				<input id="q" name="q" type="text" placeholder="Search by title, author or category" value={ query } />
-				<button class="button secondary" type="submit">Apply</button>
-			</form>
-		</div>
+		@partials.SearchForm("/books", "Search by title, author or category", query)
 
-		if len(items) == 0 {
-			@partials.EmptyState("No books are available in the library yet.")
-		} else {
-			<table class="book-table">
-				<thead>
-					<tr>
-						<th>Title</th>
-						<th>ISBN</th>
-						<th>Author</th>
-						<th>Category</th>
-						<th>Status</th>
-						<th>Price</th>
-						if viewer.CanEdit {
-							<th>Actions</th>
+		<div id="results">
+			if len(items) == 0 && query != "" {
+				@partials.EmptyState("No books match your search.")
+			} else if len(items) == 0 {
+				@partials.EmptyState("No books are available in the library yet.")
+			} else {
+				<table class="book-table">
+					<thead>
+						<tr>
+							<th>Title</th>
+							<th>ISBN</th>
+							<th>Author</th>
+							<th>Category</th>
+							<th>Status</th>
+							<th>Price</th>
+							if viewer.CanEdit {
+								<th>Actions</th>
+							}
+						</tr>
+					</thead>
+					<tbody>
+						for _, item := range items {
+							@partials.ItemRow(item, viewer.CanEdit)
 						}
-					</tr>
-				</thead>
-				<tbody>
-					for _, item := range items {
-						@partials.ItemRow(item, viewer.CanEdit)
-					}
-				</tbody>
-			</table>
-		}
-
+					</tbody>
+				</table>
+			}
+			@partials.PageLinks(pager)
+		</div>
 	</main>
 }

@@ -44,8 +44,8 @@ Public
 - POST /login, /register, /logout
 
 Librarian or admin (REQUIRE_AUTH_FOR_WRITES=true, the default)
-- GET    /books/new, /books/{id}/edit, /authors/{name}/edit
-- POST   /books, /books/{id}, /authors/{name}
+- GET    /books/new, /books/{id}/edit, /authors/{id}/edit
+- POST   /books, /books/{id}, /authors/{id}
 - DELETE /books/{id}
 - A visitor without a session is sent to /login (htmx: HX-Redirect). A signed-in
   reader gets 403.
@@ -125,6 +125,8 @@ Browser protections (every response)
 - Referrer-Policy: same-origin, so other sites do not see page addresses.
 - Pages keep all behavior in /static/js files (htmx, forms.js); a test fails if a
   page uses inline scripts, event handlers or style attributes.
+- htmx keeps no copies of visited pages in localStorage. They would hold the email of
+  the user after signing out.
 - HSTS is not set by the application: the HTTPS proxy in front of it should send it.
 
 Secrets and configuration

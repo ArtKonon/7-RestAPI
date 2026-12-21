@@ -97,12 +97,17 @@ func (h *Handler) renderPage(w http.ResponseWriter, r *http.Request, full, parti
 
 // renderComponent renders into a buffer first, so a template error can still become a
 // clean 500 instead of a half-written page.
+//
+// One address answers htmx with a partial and a browser with a page. Vary keeps the two
+// apart in the browser cache: without it the Back button can show the partial, which has
+// no styles and no scripts, as the page.
 func (h *Handler) renderComponent(w http.ResponseWriter, r *http.Request, component templ.Component, status int) {
 	var buf bytes.Buffer
 	if err := component.Render(r.Context(), &buf); err != nil {
 		serverError(w, err)
 		return
 	}
+	w.Header().Add("Vary", "HX-Request")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = buf.WriteTo(w)

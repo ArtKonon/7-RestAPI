@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"strconv"
 )
 
 // maxFormBytes is the largest form the pages accept; the JSON API has the same limit.
@@ -25,3 +26,12 @@ func parseForm(w http.ResponseWriter, r *http.Request) bool {
 	http.Error(w, "invalid form data", http.StatusBadRequest)
 	return false
 }
+
+// pathID reads the {id} path value, which app.registerWebRoutes copies from gin.
+func pathID(r *http.Request) (int, bool) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	return id, err == nil && id > 0
+}
+
+// invalidValueMessage is the form error for a value that only the database rejected.
+const invalidValueMessage = "One of the values is too long or has characters that cannot be stored."
