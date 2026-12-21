@@ -41,8 +41,11 @@ type Claims struct {
 // length.
 func NormalizeEmail(raw string) (string, error) {
 	email := strings.ToLower(strings.TrimSpace(raw))
+	if validate.Text(email, validate.MaxNameLength) != nil {
+		return "", ErrInvalidEmail
+	}
 	parsed, err := mail.ParseAddress(email)
-	if err != nil || parsed.Address != email || validate.Text(email, validate.MaxNameLength) != nil {
+	if err != nil || parsed.Address != email {
 		return "", ErrInvalidEmail
 	}
 	return email, nil

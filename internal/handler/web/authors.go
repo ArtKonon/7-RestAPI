@@ -52,8 +52,7 @@ func (h *Handler) EditAuthorPage(w http.ResponseWriter, r *http.Request) {
 // UpdateAuthor handles POST /authors/{name}: it renames the author and sets the bio.
 // The hidden old_name field is preferred to the path, which may be encoded differently.
 func (h *Handler) UpdateAuthor(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseForm(w, r) {
 		return
 	}
 	oldName := strings.TrimSpace(r.FormValue("old_name"))

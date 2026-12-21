@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"time"
 
 	"libratrack/internal/auth"
 	"libratrack/internal/model"
@@ -11,8 +13,12 @@ import (
 )
 
 // EnsureAdmin makes sure an admin account with this email exists, so the admin routes
-// can be used on a fresh database. A missing account is created with password; an
-// existing one is promoted to admin and keeps its password.
+// can be used on a fresh database. A missing account is created with password.
+//
+// An existing account keeps its password. Registration is public and does not confirm
+// the email, so the account may belong to a stranger who took the address first.
+// Therefore it becomes admin only if password is its password. An empty password means
+// that the operator knows the account; the log names it, so a mistake can be noticed.
 func EnsureAdmin(ctx context.Context, users repository.UserRepository, email, password string) error {
 	email, err := auth.NormalizeEmail(email)
 	if err != nil {
@@ -32,9 +38,18 @@ func EnsureAdmin(ctx context.Context, users repository.UserRepository, email, pa
 		return users.Create(ctx, &model.User{Email: email, PasswordHash: hash, Role: model.RoleAdmin})
 	case err != nil:
 		return err
-	case user.Role != model.RoleAdmin:
-		_, err = users.UpdateRole(ctx, user.ID, model.RoleAdmin)
-		return err
+	case user.Role == model.RoleAdmin:
+		return nil
 	}
-	return nil
+
+	account := fmt.Sprintf("account %d, created %s", user.ID, user.CreatedAt.UTC().Format(time.RFC3339))
+	if password == "" {
+		log.Printf("warning: %s, becomes admin because of ADMIN_EMAIL; make sure that it is yours", account)
+	} else if auth.ComparePassword(password, user.PasswordHash) != nil {
+		return fmt.Errorf("ADMIN_EMAIL belongs to %s, and ADMIN_PASSWORD is not its password. "+
+			"If the account is yours, set ADMIN_PASSWORD to its password or leave it empty. "+
+			"Otherwise use another ADMIN_EMAIL", account)
+	}
+	_, err = users.UpdateRole(ctx, user.ID, model.RoleAdmin)
+	return err
 }

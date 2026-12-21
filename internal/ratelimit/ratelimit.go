@@ -1,18 +1,28 @@
-// Package ratelimit counts attempts per key in a fixed time window. It slows down
+// Package ratelimit counts attempts per client in a fixed time window. It slows down
 // password guessing and mass registration; the counters live in memory, so every
 // server instance counts on its own.
+//
+// An attempt takes its place before the password is checked, not after a failure.
+// Otherwise requests that arrive together would all pass the limit, because none of
+// them has failed yet.
 package ratelimit
 
 import (
+	"crypto/sha256"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Limiter allows at most max failures per key within window. The window of a key
-// starts with its first failure.
-type Limiter struct {
-	max    int
+// pendingWait is the answer when the places are taken by attempts that are still being
+// checked, for example when a whole class signs in at once. One of them can succeed
+// and free its place at any moment, so the client may retry soon.
+const pendingWait = time.Second
+
+// limiter counts the attempts of each key. The window of a key starts with its first
+// attempt; when it is over, the count starts again.
+type limiter struct {
 	window time.Duration
 	now    func() time.Time
 
@@ -22,53 +32,90 @@ type Limiter struct {
 }
 
 type entry struct {
-	failures  int
+	counted   int // finished attempts that count until windowEnd
+	pending   int // attempts that are still being checked
 	windowEnd time.Time
 }
 
-// NewLimiter returns a Limiter that blocks a key after limit failures within window.
-func NewLimiter(limit int, window time.Duration) *Limiter {
-	return &Limiter{max: limit, window: window, now: time.Now, entries: make(map[string]entry)}
+// quota allows max attempts of key per window.
+type quota struct {
+	key string
+	max int
 }
 
-// Allow reports whether key may try again and, when it may not, how long to wait.
-func (l *Limiter) Allow(key string) (bool, time.Duration) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	now := l.now()
-	e, ok := l.entries[key]
-	if !ok || !now.Before(e.windowEnd) || e.failures < l.max {
-		return true, 0
-	}
-	return false, e.windowEnd.Sub(now)
+func newLimiter(window time.Duration) *limiter {
+	return &limiter{window: window, now: time.Now, entries: make(map[string]entry)}
 }
 
-// Fail records a failure for key.
-func (l *Limiter) Fail(key string) {
+// start takes a place in every quota, or in none of them when one is used up. Then it
+// also returns how long to wait. Every started attempt must be passed to finish; one
+// that is forgotten keeps its place until the window ends.
+func (l *limiter) start(quotas ...quota) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	now := l.now()
 	l.sweep(now)
-	e := l.entries[key]
-	if !now.Before(e.windowEnd) {
-		e = entry{windowEnd: now.Add(l.window)}
+	var wait time.Duration
+	for _, q := range quotas {
+		switch e := l.current(q.key, now); {
+		case e.counted >= q.max:
+			wait = max(wait, e.windowEnd.Sub(now))
+		case e.counted+e.pending >= q.max:
+			wait = max(wait, pendingWait)
+		}
 	}
-	e.failures++
-	l.entries[key] = e
+	if wait > 0 {
+		return false, wait
+	}
+	for _, q := range quotas {
+		e := l.current(q.key, now)
+		e.pending++
+		l.entries[q.key] = e
+	}
+	return true, 0
 }
 
-// Reset forgets the failures of key.
-func (l *Limiter) Reset(key string) {
+// finish ends one attempt of every key: it counts until the window ends, or its place
+// is free again.
+func (l *limiter) finish(count bool, keys ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.now()
+	for _, key := range keys {
+		e := l.current(key, now)
+		e.pending = max(e.pending-1, 0)
+		if count {
+			e.counted++
+		}
+		if e.counted+e.pending == 0 {
+			delete(l.entries, key)
+			continue
+		}
+		l.entries[key] = e
+	}
+}
+
+// forget drops everything that is counted for key.
+func (l *limiter) forget(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.entries, key)
 }
 
-// sweep drops expired entries once per window, so the map does not keep keys that
-// stopped failing.
-func (l *Limiter) sweep(now time.Time) {
+// current returns the entry of key, or an empty one when it has none in this window.
+func (l *limiter) current(key string, now time.Time) entry {
+	e := l.entries[key]
+	if !now.Before(e.windowEnd) {
+		return entry{windowEnd: now.Add(l.window)}
+	}
+	return e
+}
+
+// sweep drops expired entries once per window, so the map does not keep clients that
+// went away.
+func (l *limiter) sweep(now time.Time) {
 	if now.Before(l.nextSweep) {
 		return
 	}
@@ -80,81 +127,142 @@ func (l *Limiter) sweep(now time.Time) {
 	l.nextSweep = now.Add(l.window)
 }
 
-// Defaults of NewLoginLimiter.
+// networkOf returns the key of a client address. An IPv6 client usually has a whole
+// /64 network and can change its address inside it at will, so the network is the
+// client. An IPv4 address stays as it is, also when it is written as IPv6.
+func networkOf(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	network, err := addr.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return network.String()
+}
+
+// Limits of NewLoginLimiter.
 const (
 	LoginWindow             = 15 * time.Minute
 	LoginFailuresPerAccount = 5
 	LoginFailuresPerIP      = 20
 )
 
-// LoginLimiter throttles failed sign-ins. It counts failures per client IP (against
-// one source trying many accounts) and per IP and email pair (against one source
-// guessing one password). The pair, not the email alone, is the key, so an attacker
-// cannot lock a real user out from another network.
+// LoginLimiter throttles failed sign-ins. It counts failures per client address
+// (against one source trying many accounts) and per address and email pair (against
+// one source guessing one password). The pair, not the email alone, is the key, so an
+// attacker cannot lock a real user out from another network.
+//
+// Allow starts an attempt; Failed, Succeeded or Canceled ends it. A nil LoginLimiter
+// allows everything.
 type LoginLimiter struct {
-	perIP      *Limiter
-	perAccount *Limiter
+	attempts *limiter
 }
 
-// NewLoginLimiter returns a LoginLimiter with the default limits.
+// NewLoginLimiter returns a LoginLimiter with the limits above.
 func NewLoginLimiter() *LoginLimiter {
-	return &LoginLimiter{
-		perIP:      NewLimiter(LoginFailuresPerIP, LoginWindow),
-		perAccount: NewLimiter(LoginFailuresPerAccount, LoginWindow),
-	}
+	return &LoginLimiter{attempts: newLimiter(LoginWindow)}
 }
 
 // Allow reports whether a sign-in from ip for email may be checked now and, when it
 // may not, how long to wait.
 func (l *LoginLimiter) Allow(ip, email string) (bool, time.Duration) {
-	okIP, waitIP := l.perIP.Allow(ip)
-	okAccount, waitAccount := l.perAccount.Allow(accountKey(ip, email))
-	return okIP && okAccount, max(waitIP, waitAccount)
+	if l == nil {
+		return true, 0
+	}
+	network, account := loginKeys(ip, email)
+	return l.attempts.start(quota{network, LoginFailuresPerIP}, quota{account, LoginFailuresPerAccount})
 }
 
-// Failed records a failed sign-in.
+// Failed ends an attempt with a wrong email or password. Only these count.
 func (l *LoginLimiter) Failed(ip, email string) {
-	l.perIP.Fail(ip)
-	l.perAccount.Fail(accountKey(ip, email))
+	if l == nil {
+		return
+	}
+	network, account := loginKeys(ip, email)
+	l.attempts.finish(true, network, account)
 }
 
-// Succeeded forgets the failures of this account from this IP. The IP counter stays:
-// one valid account must not reset the count for guesses at other accounts.
+// Succeeded ends an attempt with the right password and forgets the failures of this
+// account from this address. The failures of the address stay: one valid account must
+// not reset the count for guesses at other accounts.
 func (l *LoginLimiter) Succeeded(ip, email string) {
-	l.perAccount.Reset(accountKey(ip, email))
+	if l == nil {
+		return
+	}
+	network, account := loginKeys(ip, email)
+	l.attempts.finish(false, network)
+	l.attempts.forget(account)
 }
 
-func accountKey(ip, email string) string {
-	return ip + "|" + strings.ToLower(strings.TrimSpace(email))
+// Canceled ends an attempt that the server could not check, for example because the
+// database did not answer.
+func (l *LoginLimiter) Canceled(ip, email string) {
+	if l == nil {
+		return
+	}
+	network, account := loginKeys(ip, email)
+	l.attempts.finish(false, network, account)
 }
 
-// Defaults of NewRegistrationLimiter. The limit leaves room for a class or a reading
-// room behind one shared address, and still stops mass account creation from it.
+// loginKeys returns the keys of the client address and of the account. The account key
+// holds a hash of the email: it has a fixed size, whatever text the client sends, and
+// keeps no personal data in memory.
+func loginKeys(ip, email string) (network, account string) {
+	network = networkOf(ip)
+	hash := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return network, network + "|" + string(hash[:])
+}
+
+// Limits of NewRegistrationLimiter. They leave room for a class or a reading room
+// behind one shared address, and still stop mass account creation from it.
 const (
 	RegistrationWindow = time.Hour
 	RegistrationsPerIP = 20
 )
 
-// RegistrationLimiter limits registrations per client IP. Each one costs a bcrypt
+// RegistrationLimiter limits registrations per client address. Each one costs a bcrypt
 // hash and may create an account, and its answer shows whether an email is taken,
 // so a limit slows down spam accounts, CPU load and email probing alike.
+//
+// Allow starts an attempt; Attempted or Canceled ends it. A nil RegistrationLimiter
+// allows everything.
 type RegistrationLimiter struct {
-	perIP *Limiter
+	attempts *limiter
 }
 
-// NewRegistrationLimiter returns a RegistrationLimiter with the default limits.
+// NewRegistrationLimiter returns a RegistrationLimiter with the limits above.
 func NewRegistrationLimiter() *RegistrationLimiter {
-	return &RegistrationLimiter{perIP: NewLimiter(RegistrationsPerIP, RegistrationWindow)}
+	return &RegistrationLimiter{attempts: newLimiter(RegistrationWindow)}
 }
 
 // Allow reports whether ip may register now and, when it may not, how long to wait.
 func (l *RegistrationLimiter) Allow(ip string) (bool, time.Duration) {
-	return l.perIP.Allow(ip)
+	if l == nil {
+		return true, 0
+	}
+	return l.attempts.start(quota{networkOf(ip), RegistrationsPerIP})
 }
 
-// Attempted records a registration that reached the password hash: a new account or
-// a taken email. Rejected input (a malformed email, a short password) is not counted,
-// so a visitor can correct a typo.
+// Attempted ends a registration that reached the password hash: a new account, a taken
+// email or a server error after it.
 func (l *RegistrationLimiter) Attempted(ip string) {
-	l.perIP.Fail(ip)
+	if l == nil {
+		return
+	}
+	l.attempts.finish(true, networkOf(ip))
+}
+
+// Canceled ends a registration with rejected input (a malformed email, a short
+// password). It is not counted, so a visitor can correct a typo.
+func (l *RegistrationLimiter) Canceled(ip string) {
+	if l == nil {
+		return
+	}
+	l.attempts.finish(false, networkOf(ip))
 }

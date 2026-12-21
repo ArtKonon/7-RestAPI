@@ -44,8 +44,7 @@ func (h *Handler) NewBookPage(w http.ResponseWriter, r *http.Request) {
 
 // CreateBook handles POST /books. An invalid form is shown again with the error.
 func (h *Handler) CreateBook(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseForm(w, r) {
 		return
 	}
 	form := parseBookForm(r)
@@ -88,8 +87,7 @@ func (h *Handler) UpdateBook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid book id", http.StatusBadRequest)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseForm(w, r) {
 		return
 	}
 	ctx := r.Context()

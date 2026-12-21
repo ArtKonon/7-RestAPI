@@ -35,7 +35,8 @@ func (h *UserHandler) List(c *gin.Context) {
 }
 
 // UpdateRole handles PUT /api/v1/users/{id}/role. The id is parsed as a number before
-// it reaches the database (GORM treats a non-numeric string as raw SQL).
+// it reaches the database (GORM treats a non-numeric string as raw SQL). The last admin
+// keeps the role (409): without an admin nobody could manage roles.
 func (h *UserHandler) UpdateRole(c *gin.Context) {
 	id, ok := parseID(c.Param("id"))
 	if !ok {
@@ -58,7 +59,10 @@ func (h *UserHandler) UpdateRole(c *gin.Context) {
 
 	user, err := h.users.UpdateRole(c.Request.Context(), id, role)
 	if err != nil {
-		writeRepoError(c, err, errorMessages{NotFound: "user not found"})
+		writeRepoError(c, err, errorMessages{
+			NotFound: "user not found",
+			Conflict: "this is the last administrator, make another account admin first",
+		})
 		return
 	}
 	c.JSON(http.StatusOK, newUserResponse(user))

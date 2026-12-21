@@ -9,8 +9,11 @@ Roles
 - librarian: changes the catalog (books, copies, categories, authors), lends and
   takes back copies.
 - admin: a librarian's rights plus the list of accounts and role changes.
-- The first admin comes from ADMIN_EMAIL (and ADMIN_PASSWORD) at startup. Only an
-  admin gives another role, through PUT /api/v1/users/{id}/role.
+- The first admin comes from ADMIN_EMAIL (and ADMIN_PASSWORD) at startup. An existing
+  account gets the role only if ADMIN_PASSWORD is its password; otherwise the server
+  does not start. With ADMIN_EMAIL alone the account gets the role, and the log names it.
+- Only an admin gives another role, through PUT /api/v1/users/{id}/role. The last admin
+  cannot lose the role (409), also when two admins demote each other at once.
 
 API access matrix (/api/v1)
 Public
@@ -88,11 +91,15 @@ Passwords and sign-in
   Retry-After. The API and the web form share the counter. Only attempts that reach
   the password hash count (a new account or a taken email); a malformed email or a
   short password does not.
+- An attempt takes its place in the limit before the password is checked, so parallel
+  requests cannot get around it. An attempt that the server could not check is free.
 - The client address is the peer address. X-Forwarded-For counts only from proxies
-  listed in TRUSTED_PROXIES.
+  listed in TRUSTED_PROXIES. An IPv6 client is counted by its /64 network.
+- The limiter keeps a hash of the email, not the email.
 - The limiter counters live in memory: one server instance counts on its own.
 
 Input and data protection
+- A JSON body and a web form are at most 1 MiB.
 - Handlers check every text against the length of its column and reject a null
   character and invalid UTF-8 (package validate). A database error that is left becomes
   422, never a 500 with details.

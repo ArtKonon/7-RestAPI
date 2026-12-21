@@ -2,8 +2,11 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -16,10 +19,14 @@ import (
 
 // fakeUsers is an in-memory repository.UserRepository keyed by email.
 type fakeUsers struct {
+	mu    sync.Mutex
 	users map[string]model.User
+	err   error // returned by GetByEmail when set
 }
 
 func (f *fakeUsers) Create(_ context.Context, user *model.User) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if _, taken := f.users[user.Email]; taken {
 		return repository.ErrConflict
 	}
@@ -29,6 +36,11 @@ func (f *fakeUsers) Create(_ context.Context, user *model.User) error {
 }
 
 func (f *fakeUsers) GetByEmail(_ context.Context, email string) (model.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return model.User{}, f.err
+	}
 	user, ok := f.users[email]
 	if !ok {
 		return model.User{}, repository.ErrNotFound
@@ -106,6 +118,57 @@ func TestLogin_ThrottlesRepeatedFailures(t *testing.T) {
 	// Another account from the same client is still open (below the per-IP limit).
 	if res := serve(t, router, http.MethodPost, "/login", loginBody("bob@example.com", testPassword)); res.Code != http.StatusOK {
 		t.Fatalf("other account: status %d, want 200", res.Code)
+	}
+}
+
+// statusCounts sends n requests at the same moment and counts the answers by status.
+func statusCounts(n int, send func(i int) int) map[int]int {
+	start := make(chan struct{})
+	codes := make(chan int, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			<-start
+			codes <- send(i)
+		}()
+	}
+	close(start)
+	counts := map[int]int{}
+	for i := 0; i < n; i++ {
+		counts[<-codes]++
+	}
+	return counts
+}
+
+// An attacker does not wait for one answer before the next guess, so the limit must
+// hold for requests that arrive together.
+func TestLogin_LimitHoldsForParallelGuesses(t *testing.T) {
+	router := loginRouter(t)
+	const guesses = 30
+
+	got := statusCounts(guesses, func(int) int {
+		return serve(t, router, http.MethodPost, "/login", loginBody("ann@example.com", "wrong password")).Code
+	})
+
+	checked, refused := got[http.StatusUnauthorized], got[http.StatusTooManyRequests]
+	if checked != ratelimit.LoginFailuresPerAccount || checked+refused != guesses {
+		t.Fatalf("answers by status: %v; want %d passwords checked and 429 for the rest", got, ratelimit.LoginFailuresPerAccount)
+	}
+}
+
+// A failure of the server says nothing about the password, so it must not lock the
+// account.
+func TestLogin_ServerErrorsDoNotCount(t *testing.T) {
+	router, users, _ := newAuthRouter(t)
+	users.err = errors.New("connection refused")
+	for i := 0; i < 2*ratelimit.LoginFailuresPerAccount; i++ {
+		if res := serve(t, router, http.MethodPost, "/login", loginBody("ann@example.com", testPassword)); res.Code != http.StatusInternalServerError {
+			t.Fatalf("attempt %d without a database: status %d, want 500", i+1, res.Code)
+		}
+	}
+
+	users.err = nil
+	if res := serve(t, router, http.MethodPost, "/login", loginBody("ann@example.com", testPassword)); res.Code != http.StatusOK {
+		t.Fatalf("sign-in after the outage: status %d, body %s", res.Code, res.Body.String())
 	}
 }
 
@@ -211,5 +274,45 @@ func TestRegister_LimitCountsTakenEmailsButNotTypos(t *testing.T) {
 	}
 	if res := serve(t, router, http.MethodPost, "/register", loginBody("new@example.com", "new-password-1")); res.Code != http.StatusTooManyRequests {
 		t.Fatalf("after the taken email the limit must be reached: status %d", res.Code)
+	}
+}
+
+func TestRegister_LimitHoldsForParallelRequests(t *testing.T) {
+	router, users, registrations := newAuthRouter(t)
+	const left, requests = 2, 10
+	for i := left; i < ratelimit.RegistrationsPerIP; i++ {
+		registrations.Attempted(testClientIP)
+	}
+	before := len(users.users)
+
+	got := statusCounts(requests, func(i int) int {
+		body := loginBody("new"+strconv.Itoa(i)+"@example.com", "new-password-1")
+		return serve(t, router, http.MethodPost, "/register", body).Code
+	})
+
+	if got[http.StatusCreated] != left || got[http.StatusTooManyRequests] != requests-left || len(users.users) != before+left {
+		t.Fatalf("answers by status: %v, %d new accounts; want %d accounts and 429 for the rest", got, len(users.users)-before, left)
+	}
+}
+
+// roleStore answers every role change with err.
+type roleStore struct {
+	repository.UserRepository
+	err error
+}
+
+func (r roleStore) UpdateRole(context.Context, int, string) (model.User, error) {
+	return model.User{}, r.err
+}
+
+func TestUpdateRole_ExplainsTheLastAdministrator(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.PUT("/users/:id/role", NewUserHandler(roleStore{err: repository.ErrConflict}).UpdateRole)
+
+	res := serve(t, router, http.MethodPut, "/users/1/role", `{"role":"reader"}`)
+
+	if res.Code != http.StatusConflict || errorCode(t, res) != "conflict" || !strings.Contains(res.Body.String(), "last administrator") {
+		t.Fatalf("status %d, body %s; want 409 conflict that names the last administrator", res.Code, res.Body.String())
 	}
 }

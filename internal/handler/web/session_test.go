@@ -189,8 +189,57 @@ func TestLoginIsThrottledAfterRepeatedFailures(t *testing.T) {
 	if res.Code != http.StatusTooManyRequests || res.Header().Get("Retry-After") == "" {
 		t.Fatalf("status %d, Retry-After %q; want 429 with Retry-After", res.Code, res.Header().Get("Retry-After"))
 	}
-	if !strings.Contains(res.Body.String(), "Too many failed sign-in attempts") || len(res.Result().Cookies()) != 0 {
+	if !strings.Contains(res.Body.String(), "Too many sign-in attempts from your network.") || len(res.Result().Cookies()) != 0 {
 		t.Fatalf("expected the throttling message and no session, got: %s", res.Body.String())
+	}
+}
+
+func TestLoginLimitHoldsForParallelGuesses(t *testing.T) {
+	h := NewHandler(repository.NewInMemoryBookRepository(), WithAccounts(newAccounts(t)), WithLoginLimiter(ratelimit.NewLoginLimiter()))
+	const guesses = 20
+	start := make(chan struct{})
+	codes := make(chan int, guesses)
+	for i := 0; i < guesses; i++ {
+		go func() {
+			<-start
+			res := httptest.NewRecorder()
+			h.Login(res, postForm("/login", url.Values{"email": {"librarian@example.com"}, "password": {"wrong password"}}))
+			codes <- res.Code
+		}()
+	}
+	close(start)
+
+	checked := 0
+	for i := 0; i < guesses; i++ {
+		if code := <-codes; code == http.StatusUnauthorized {
+			checked++
+		} else if code != http.StatusTooManyRequests {
+			t.Fatalf("status %d, want 401 or 429", code)
+		}
+	}
+	if checked != ratelimit.LoginFailuresPerAccount {
+		t.Fatalf("%d passwords were checked, want %d", checked, ratelimit.LoginFailuresPerAccount)
+	}
+}
+
+// Without a limit net/http reads a form of up to 10 MB into memory for every request.
+func TestFormsAreLimitedInSize(t *testing.T) {
+	h := NewHandler(repository.NewInMemoryBookRepository(), WithAccounts(newAccounts(t)))
+	handlers := map[string]http.HandlerFunc{
+		"/login": h.Login, "/register": h.Register, "/books": h.CreateBook, "/books/1": h.UpdateBook, "/authors/a": h.UpdateAuthor,
+	}
+	for target, handle := range handlers {
+		t.Run(target, func(t *testing.T) {
+			req := postForm(target, url.Values{"email": {strings.Repeat("a", 2<<20)}, "password": {password}})
+			req.SetPathValue("id", "1")
+			res := httptest.NewRecorder()
+
+			handle(res, req)
+
+			if res.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("status %d, want 413", res.Code)
+			}
+		})
 	}
 }
 

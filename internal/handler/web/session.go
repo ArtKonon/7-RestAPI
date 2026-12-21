@@ -141,8 +141,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseForm(w, r) {
 		return
 	}
 	form := pages.LoginForm{
@@ -151,32 +150,27 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := clientIP(r)
-	if h.limiter != nil {
-		if ok, wait := h.limiter.Allow(ip, form.Email); !ok {
-			minutes := int(math.Ceil(wait.Minutes()))
-			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-			form.Error = "Too many failed sign-in attempts. Try again in " + strconv.Itoa(minutes) + " min."
-			h.renderLogin(w, r, form, http.StatusTooManyRequests)
-			return
-		}
+	if ok, wait := h.limiter.Allow(ip, form.Email); !ok {
+		minutes := int(math.Ceil(wait.Minutes()))
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		form.Error = "Too many sign-in attempts from your network. Try again in " + strconv.Itoa(minutes) + " min."
+		h.renderLogin(w, r, form, http.StatusTooManyRequests)
+		return
 	}
 
 	user, err := auth.Authenticate(r.Context(), h.accounts, form.Email, r.FormValue("password"))
 	if errors.Is(err, auth.ErrInvalidCredentials) {
-		if h.limiter != nil {
-			h.limiter.Failed(ip, form.Email)
-		}
+		h.limiter.Failed(ip, form.Email)
 		form.Error = "Invalid email or password."
 		h.renderLogin(w, r, form, http.StatusUnauthorized)
 		return
 	}
 	if err != nil {
+		h.limiter.Canceled(ip, form.Email)
 		serverError(w, err)
 		return
 	}
-	if h.limiter != nil {
-		h.limiter.Succeeded(ip, form.Email)
-	}
+	h.limiter.Succeeded(ip, form.Email)
 	h.startSession(w, r, user, form.Next)
 }
 

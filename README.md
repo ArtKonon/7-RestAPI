@@ -69,8 +69,8 @@ curl -s localhost:8080/api/v1/books -H "Authorization: Bearer $TOKEN" \
 | `MIGRATIONS_PATH` | `migrations` | Directory with the SQL migrations. |
 | `JWT_SECRET` | none, **required** | Signs API tokens and web sessions. At least 32 bytes: `openssl rand -hex 32`. |
 | `REQUIRE_AUTH_FOR_WRITES` | `true` | `true`: only librarians and admins change the catalog, in the API and in the web UI. `false`: anyone can; use it only for demos and the course checks (the server logs a warning). |
-| `ADMIN_EMAIL` | empty | This account becomes `admin` at startup. |
-| `ADMIN_PASSWORD` | empty | With `ADMIN_EMAIL`: creates the account if it does not exist (8 to 72 bytes). An existing account keeps its password. |
+| `ADMIN_EMAIL` | empty | This account becomes `admin` at startup. Without `ADMIN_PASSWORD` it must exist, and the log names it: check that it is yours. |
+| `ADMIN_PASSWORD` | empty | With `ADMIN_EMAIL`: creates the account if it does not exist (8 to 72 bytes). An existing account becomes admin only if this is its password; otherwise the server does not start. |
 | `TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDRs of reverse proxies that may set `X-Forwarded-For`. Empty: the peer address is the client address. |
 | `DB_LOG_LEVEL` | `info` | `silent`, `error`, `warn` or `info`; `info` logs every SQL query, without the values in it. |
 | `GIN_MODE` | `release` | `debug`, `test` or `release`. |
@@ -89,7 +89,8 @@ An invalid value stops the server with a clear message, for example a short
 
 - Anyone can create a reader account: the web page `/register` or
   `POST /api/v1/auth/register`.
-- The first admin comes from `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
+- The first admin comes from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. The last admin cannot
+  lose the role: the API answers `409`.
 - An admin gives the librarian role through the API:
   `PUT /api/v1/users/{id}/role` with `{"role":"librarian"}`. There is no web page for
   this yet.
@@ -167,7 +168,7 @@ internal/handler/     JSON API handlers; handler/web serves the HTML pages
 internal/repository/  PostgreSQL (GORM) and in-memory repositories, migration runner
 internal/auth/        bcrypt passwords, JWT, sign-in and registration
 internal/middleware/  logging, panic recovery, CORS, JWT authentication, roles
-internal/ratelimit/   limiter for failed sign-ins
+internal/ratelimit/   limits for failed sign-ins and for registrations
 internal/validate/    limits of user input: text length, characters, years
 internal/config/      settings from the environment
 internal/model/       data types and request DTOs
@@ -210,7 +211,14 @@ it is not part of the product.
 - **Rate limits.** After 5 failures for one email from one address, or 20 from one
   address, within 15 minutes, sign-in answers `429` with `Retry-After`. Registration
   allows 20 attempts per address per hour; a typo in the form does not count. The API
-  and the web forms share the counters.
+  and the web forms share the counters. An attempt takes its place before the password
+  is checked, so parallel requests cannot get around the limit. If more than 20 people
+  sign in from one address at the same moment, the others get `Retry-After: 1`. An
+  IPv6 client can change its address inside its /64 network, so the network counts as
+  one address.
+- **Admin account.** Registration is public and does not confirm the email, so a
+  stranger can own the account of `ADMIN_EMAIL` before it is set. Therefore the server
+  gives such an account the admin role only if `ADMIN_PASSWORD` is its password.
 - **Browser protections.** Every response has a strict `Content-Security-Policy`
   (scripts, styles and requests only from this server, no inline script, no framing),
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and

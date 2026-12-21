@@ -377,7 +377,9 @@ paths:
         Failed sign-ins are counted per client address: 5 for one email and 20 in all
         within 15 minutes. Then the server answers `429` until the window ends, even for
         the right password. A successful sign-in resets the count for that email. The
-        web sign-in form at `/login` shares the same count.
+        web sign-in form at `/login` shares the same count. Attempts that are still being
+        checked take places too; if only they fill the limit, `Retry-After` is 1. An IPv6
+        client is counted by its /64 network.
       requestBody:
         required: true
         content:
@@ -399,7 +401,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "429":
-          description: Too many failed sign-ins from this client (`too_many_requests`).
+          description: Too many sign-in attempts from this client (`too_many_requests`).
           headers:
             Retry-After:
               description: Seconds until the client may try again.
@@ -502,6 +504,7 @@ paths:
       operationId: updateUserRole
       tags: [users]
       summary: Change the role of an account (admin)
+      description: The last admin keeps the role, because nobody else could manage roles.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -522,6 +525,11 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The account is the last admin (`conflict`). Make another account admin first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "422": { $ref: "#/components/responses/Unprocessable" }
 
 components:

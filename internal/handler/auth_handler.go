@@ -36,7 +36,7 @@ func tooManyRequests(c *gin.Context, wait time.Duration, what string) {
 	retryAfter := strconv.Itoa(int(math.Ceil(wait.Seconds())))
 	c.Header("Retry-After", retryAfter)
 	apierror.Write(c, http.StatusTooManyRequests, apierror.CodeTooManyRequests,
-		"too many "+what+", retry in "+retryAfter+" seconds")
+		"too many "+what+", retry in "+retryAfter+" s")
 }
 
 type userResponse struct {
@@ -53,20 +53,20 @@ func newUserResponse(user model.User) userResponse {
 // the body (model.RegisterRequest); every new account is a reader (auth.Register).
 // Too many registrations from one client give 429 with Retry-After.
 func (h *AuthHandler) Register(c *gin.Context) {
-	ip := c.ClientIP()
-	if h.registrations != nil {
-		if ok, wait := h.registrations.Allow(ip); !ok {
-			tooManyRequests(c, wait, "registrations from this address")
-			return
-		}
-	}
 	var req model.RegisterRequest
 	if err := decodeJSON(c, &req); err != nil {
 		validationError(c, "invalid request body")
 		return
 	}
+	ip := c.ClientIP()
+	if ok, wait := h.registrations.Allow(ip); !ok {
+		tooManyRequests(c, wait, "registrations from this address")
+		return
+	}
 	user, err := auth.Register(c.Request.Context(), h.users, req.Email, req.Password)
-	if h.registrations != nil && !auth.IsInputError(err) {
+	if auth.IsInputError(err) {
+		h.registrations.Canceled(ip)
+	} else {
 		h.registrations.Attempted(ip)
 	}
 	switch {
@@ -95,28 +95,23 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 	ip := c.ClientIP()
-	if h.limiter != nil {
-		if ok, wait := h.limiter.Allow(ip, req.Email); !ok {
-			tooManyRequests(c, wait, "failed login attempts")
-			return
-		}
+	if ok, wait := h.limiter.Allow(ip, req.Email); !ok {
+		tooManyRequests(c, wait, "login attempts from this address")
+		return
 	}
 
 	user, err := auth.Authenticate(c.Request.Context(), h.users, req.Email, req.Password)
 	if errors.Is(err, auth.ErrInvalidCredentials) {
-		if h.limiter != nil {
-			h.limiter.Failed(ip, req.Email)
-		}
+		h.limiter.Failed(ip, req.Email)
 		unauthorized()
 		return
 	}
 	if err != nil {
+		h.limiter.Canceled(ip, req.Email)
 		apierror.Internal(c, err)
 		return
 	}
-	if h.limiter != nil {
-		h.limiter.Succeeded(ip, req.Email)
-	}
+	h.limiter.Succeeded(ip, req.Email)
 
 	token, err := auth.GenerateToken(user.ID, user.Role, tokenTTL)
 	if err != nil {

@@ -32,8 +32,8 @@ type Config struct {
 	// with a librarian or admin account. It is on unless REQUIRE_AUTH_FOR_WRITES=false.
 	RequireAuthForWrites bool
 	GinMode              string
-	// AdminEmail promotes that account to admin at startup; with AdminPassword it also
-	// creates the account when it does not exist.
+	// AdminEmail names the account that becomes admin at startup. AdminPassword creates
+	// it when it does not exist and proves that an existing one is the operator's.
 	AdminEmail    string
 	AdminPassword string
 	// TrustedProxies are the reverse proxies (IPs or CIDRs) whose X-Forwarded-For

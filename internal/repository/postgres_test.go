@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +52,46 @@ func newTx(t *testing.T) *gorm.DB {
 	}
 	t.Cleanup(func() { tx.Rollback() })
 	return tx
+}
+
+// newSchema returns a pool on a new schema with its own empty tables, for tests that
+// need parallel transactions or a known number of rows. The schema is dropped when the
+// test ends.
+func newSchema(t *testing.T) *gorm.DB {
+	t.Helper()
+	if testDB == nil {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	schema := "repo_test_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	if err := testDB.Exec("CREATE SCHEMA " + schema).Error; err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := testDB.Exec("DROP SCHEMA " + schema + " CASCADE").Error; err != nil {
+			t.Errorf("drop schema: %v", err)
+		}
+	})
+
+	address, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	query := address.Query()
+	query.Set("search_path", schema)
+	address.RawQuery = query.Encode()
+	if err := repository.RunMigrations(address.String(), "../../migrations"); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	db, err := repository.NewDB(address.String(), "warn")
+	if err != nil {
+		t.Fatalf("connect to the new schema: %v", err)
+	}
+	t.Cleanup(func() {
+		if pool, err := db.DB(); err == nil {
+			_ = pool.Close()
+		}
+	})
+	return db
 }
 
 // attempt runs a call that may fail inside a savepoint. PostgreSQL aborts the whole
@@ -634,6 +676,70 @@ func TestPostgresUserRepository(t *testing.T) {
 	})
 	if !errors.Is(err, repository.ErrConflict) {
 		t.Fatalf("duplicate email: got %v, want ErrConflict", err)
+	}
+}
+
+func TestPostgresUserRepository_KeepsTheLastAdmin(t *testing.T) {
+	db := newSchema(t)
+	ctx := context.Background()
+	users := repository.NewUserRepository(db)
+	first, second := mustUser(t, db, "first@example.com"), mustUser(t, db, "second@example.com")
+	setRole := func(id int, role string, want error) {
+		t.Helper()
+		if _, err := users.UpdateRole(ctx, id, role); !errors.Is(err, want) {
+			t.Fatalf("user %d to %s: got %v, want %v", id, role, err, want)
+		}
+	}
+
+	setRole(first.ID, model.RoleAdmin, nil)
+	setRole(first.ID, model.RoleReader, repository.ErrConflict)
+	if user, err := users.GetByID(ctx, first.ID); err != nil || user.Role != model.RoleAdmin {
+		t.Fatalf("the refused change must keep the role, got %+v, %v", user, err)
+	}
+	setRole(first.ID, model.RoleAdmin, nil) // no change
+	setRole(second.ID, model.RoleLibrarian, nil)
+	setRole(second.ID+1000, model.RoleReader, repository.ErrNotFound)
+
+	setRole(second.ID, model.RoleAdmin, nil)
+	setRole(first.ID, model.RoleLibrarian, nil)
+	setRole(second.ID, model.RoleLibrarian, repository.ErrConflict)
+}
+
+// Two admins who demote each other at the same moment must not both succeed.
+func TestPostgresUserRepository_ParallelDemotionsKeepAnAdmin(t *testing.T) {
+	db := newSchema(t)
+	ctx := context.Background()
+	users := repository.NewUserRepository(db)
+	pair := []model.User{mustUser(t, db, "first@example.com"), mustUser(t, db, "second@example.com")}
+
+	for round := 1; round <= 20; round++ {
+		for _, user := range pair {
+			if _, err := users.UpdateRole(ctx, user.ID, model.RoleAdmin); err != nil {
+				t.Fatalf("round %d: promote user %d: %v", round, user.ID, err)
+			}
+		}
+		start := make(chan struct{})
+		results := make(chan error, len(pair))
+		for _, user := range pair {
+			go func() {
+				<-start
+				_, err := users.UpdateRole(ctx, user.ID, model.RoleReader)
+				results <- err
+			}()
+		}
+		close(start)
+
+		refused := 0
+		for range pair {
+			if err := <-results; errors.Is(err, repository.ErrConflict) {
+				refused++
+			} else if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		if refused != 1 {
+			t.Fatalf("round %d: %d of 2 demotions were refused, want 1", round, refused)
+		}
 	}
 }
 

@@ -24,23 +24,12 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseForm(w, r) {
 		return
 	}
 	form := pages.RegisterForm{
 		Email: strings.TrimSpace(r.FormValue("email")),
 		Next:  safeNext(r.FormValue("next")),
-	}
-	ip := clientIP(r)
-	if h.registrations != nil {
-		if ok, wait := h.registrations.Allow(ip); !ok {
-			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-			form.Error = "Too many registration attempts from your network. Try again in " +
-				strconv.Itoa(int(math.Ceil(wait.Minutes()))) + " min."
-			h.renderRegister(w, r, form, http.StatusTooManyRequests)
-			return
-		}
 	}
 	password := r.FormValue("password")
 	if password != r.FormValue("password_confirm") {
@@ -48,9 +37,19 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		h.renderRegister(w, r, form, http.StatusUnprocessableEntity)
 		return
 	}
+	ip := clientIP(r)
+	if ok, wait := h.registrations.Allow(ip); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		form.Error = "Too many registration attempts from your network. Try again in " +
+			strconv.Itoa(int(math.Ceil(wait.Minutes()))) + " min."
+		h.renderRegister(w, r, form, http.StatusTooManyRequests)
+		return
+	}
 
 	user, err := auth.Register(r.Context(), h.accounts, form.Email, password)
-	if h.registrations != nil && !auth.IsInputError(err) {
+	if auth.IsInputError(err) {
+		h.registrations.Canceled(ip)
+	} else {
 		h.registrations.Attempted(ip)
 	}
 	if message, status := registrationError(err, password); message != "" {

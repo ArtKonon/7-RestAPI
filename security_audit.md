@@ -4,7 +4,7 @@ Scope: the server started with `go run ./cmd/api` (`app.NewRouterWithDB`): the J
 API, the web UI, configuration and the database layer. The in-memory course router
 (`app.NewRouter`) has no accounts and is out of scope.
 
-Date: 2026-12-22. Code: the changes after commit `6f972ea`. The access rules are in
+Date: 2026-12-22. Code: the changes after commit `d9d9f49`. The access rules are in
 [security_design.txt](security_design.txt).
 
 Status values: **Fixed** (the code closes the issue, and a test checks it where a test
@@ -21,7 +21,7 @@ trade-off, kept on purpose).
 | 4 | SQL injection in the role update | High | Fixed |
 | 5 | Weak or missing JWT secret, loose token checks | High | Fixed |
 | 6 | Account enumeration through sign-in | Medium | Fixed |
-| 7 | Password guessing (no sign-in limit) | Medium | Fixed, but see 29 |
+| 7 | Password guessing (no sign-in limit) | Medium | Fixed |
 | 8 | Client address spoofing with `X-Forwarded-For` | Medium | Fixed |
 | 9 | Cross-site request forgery on web forms | Medium | Fixed |
 | 10 | Open redirect after sign-in | Medium | Fixed |
@@ -42,9 +42,9 @@ trade-off, kept on purpose).
 | 25 | Emails and password hashes in the SQL log | Medium | Fixed |
 | 26 | Deleting a book erased active loans | Medium | Fixed |
 | 27 | Input that the database rejects gave a 500 | Low | Fixed |
-| 28 | `ADMIN_EMAIL` promotes an account that a stranger may have created | Medium | Open |
-| 29 | Parallel requests get around the sign-in limit | Medium | Open |
-| 30 | The last administrator can lose the role | Low | Open |
+| 28 | `ADMIN_EMAIL` promoted an account that a stranger may have created | Medium | Fixed |
+| 29 | Parallel requests got around the sign-in limit | Medium | Fixed |
+| 30 | The last administrator could lose the role | Low | Fixed |
 | 31 | Sign-out does not revoke the token | Low | Open |
 | 32 | The `Secure` cookie flag depends on a client header | Low | Open |
 | 33 | Line breaks from the address reach the request log | Low | Open |
@@ -154,12 +154,14 @@ trade-off, kept on purpose).
 ### 13. No way to create the first admin safely
 - Severity: Medium. Status: Fixed.
 - Fix: at startup `ADMIN_EMAIL` promotes that account to admin; with `ADMIN_PASSWORD`
-  it creates the account if it does not exist. No manual SQL is needed.
+  it creates the account if it does not exist. No manual SQL is needed. Finding 28
+  limits which existing account can get the role.
 
 ### 14. Slow clients and large bodies
 - Severity: Medium. Status: Fixed.
 - Fix: the HTTP server has read-header (5 s), read (15 s), write (30 s) and idle (60 s)
-  timeouts and shuts down gracefully. JSON bodies are limited to 1 MiB.
+  timeouts and shuts down gracefully. JSON bodies are limited to 1 MiB, and since
+  2026-12-22 web forms too (`TestFormsAreLimitedInSize`).
 
 ### 15. Internal details in error responses
 - Severity: Medium. Status: Fixed.
@@ -258,6 +260,41 @@ trade-off, kept on purpose).
 - Tests: `TestText`, `TestBooks_ValidationAndErrorMapping`,
   `TestAuthorsAndCategories_CreateValidation`, `TestPostgresRejectsValuesThatDoNotFit`.
 
+### 28. `ADMIN_EMAIL` promoted an account that a stranger may have created
+- Severity: Medium. Status: Fixed (2026-12-22).
+- Finding: registration is public and does not confirm the email. A stranger could
+  create the account of `ADMIN_EMAIL` first. The next start gave it the admin role and
+  kept the stranger's password.
+- Fix: an existing account gets the role only if `ADMIN_PASSWORD` is its password.
+  Otherwise the server does not start and names the account (id and creation date).
+- What is left: with `ADMIN_EMAIL` alone there is no password to compare. The account
+  gets the role, and the log has a warning with its id and creation date.
+- Tests: `TestEnsureAdmin`.
+
+### 29. Parallel requests got around the sign-in limit
+- Severity: Medium. Status: Fixed (2026-12-22).
+- Finding: the limiter checked an attempt and counted it in two separate steps. So all
+  requests that arrived together passed the check: a live test had 50 of 50 passwords
+  checked. Registrations had the same gap. Every IPv6 address was counted separately,
+  although one client usually has a whole /64 network. The limiter also kept submitted
+  emails of any length: 20 large forms took over 300 MB of memory.
+- Fix: an attempt takes its place before the password is checked, in one step with the
+  check. A right password, a server error or a typo in a registration frees the place.
+  IPv6 clients are counted by /64. The key holds a SHA-256 hash of the email.
+- Tests: `TestLogin_LimitHoldsForParallelGuesses`, `TestLoginLimitHoldsForParallelGuesses`
+  (web), `TestRegister_LimitHoldsForParallelRequests`, `TestLogin_ServerErrorsDoNotCount`,
+  `TestNetworkOf`, `TestLoginLimiterDoesNotStoreTheEmail`.
+
+### 30. The last administrator could lose the role
+- Severity: Low. Status: Fixed (2026-12-22).
+- Finding: `PUT /api/v1/users/{id}/role` could demote the only admin. Then nobody could
+  manage roles until a restart with `ADMIN_EMAIL`.
+- Fix: the API answers `409`. The change locks the rows of all admins, so two admins who
+  demote each other at the same moment cannot both succeed.
+- Tests: `TestPostgresUserRepository_KeepsTheLastAdmin`,
+  `TestPostgresUserRepository_ParallelDemotionsKeepAnAdmin`,
+  `TestUpdateRole_ExplainsTheLastAdministrator`.
+
 ## Accepted
 
 ### 22. Rate limiters are per instance and in memory
@@ -281,29 +318,6 @@ trade-off, kept on purpose).
   to 20 emails per address per hour.
 
 ## Open
-
-### 28. `ADMIN_EMAIL` promotes an account that a stranger may have created
-- Severity: Medium. Status: Open.
-- Registration is public and does not confirm the email. If `ADMIN_EMAIL` is set after
-  the server went public, someone may already own that account. The next start gives
-  the account the admin role and keeps its password.
-- Recommendation: when `ADMIN_PASSWORD` is set, promote the account only if the
-  password matches. Until then set `ADMIN_EMAIL` before the first public start.
-
-### 29. Parallel requests get around the sign-in limit
-- Severity: Medium. Status: Open.
-- The limiter checks an attempt and counts it in two separate steps, so requests sent
-  at the same time all pass the check. It also counts every IPv6 address separately,
-  although one client usually has a whole /64 network, and it keeps submitted emails of
-  any length in memory.
-- Recommendation: count the attempt in the same step as the check; count IPv6 clients
-  by /64; keep a hash of the email.
-
-### 30. The last administrator can lose the role
-- Severity: Low. Status: Open.
-- `PUT /api/v1/users/{id}/role` can demote the only admin. Then nobody can manage roles
-  until a restart with `ADMIN_EMAIL`.
-- Recommendation: answer `409`.
 
 ### 31. Sign-out does not revoke the token
 - Severity: Low. Status: Open.
