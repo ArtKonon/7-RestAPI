@@ -14,7 +14,8 @@ type AuthorBook struct {
 }
 
 type AuthorCard struct {
-	Name  string
+	Name string
+	// Bio is the stored biography; "" means there is none.
 	Bio   string
 	Books []AuthorBook
 }
@@ -59,7 +60,13 @@ templ AuthorsContent(authors []AuthorCard, viewer partials.Viewer, query string)
 					for _, author := range authors {
 						<tr>
 							<td>{ author.Name }</td>
-							<td>{ author.Bio }</td>
+							<td>
+								if author.Bio == "" {
+									<span class="muted-text">No biography yet.</span>
+								} else {
+									{ author.Bio }
+								}
+							</td>
 							<td>
 								<ul class="book-list">
 									for _, book := range author.Books {
@@ -101,7 +108,7 @@ templ AuthorEditContent(author AuthorCard, viewer partials.Viewer) {
 			<div class="field-group">
 				<div class="field">
 					<label for="name">Name</label>
-					<input id="name" name="name" type="text" value={ author.Name } required />
+					<input id="name" name="name" type="text" value={ author.Name } maxlength="255" required />
 				</div>
 			</div>
 			<div class="field field-block">

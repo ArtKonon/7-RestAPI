@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -134,5 +135,50 @@ func TestUpdateUnknownAuthorReturns404(t *testing.T) {
 	h.UpdateAuthor(res, req)
 	if res.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for an unknown author, got %d", res.Code)
+	}
+}
+
+// Saving the form of an author without a biography must not store a placeholder.
+func TestEditAuthorShowsTheStoredBioOnly(t *testing.T) {
+	repo := repository.NewInMemoryBookRepository()
+	mustCreate(t, repo, model.Book{Title: "Dune", ISBN: "1", Category: model.Category{Name: "SF"}, Authors: []model.Author{{FullName: "Frank Herbert"}}})
+	h := NewHandler(repo)
+
+	req := httptest.NewRequest(http.MethodGet, "/authors/Frank%20Herbert/edit", nil)
+	req.SetPathValue("name", "Frank Herbert")
+	res := httptest.NewRecorder()
+	h.EditAuthorPage(res, req)
+	if !strings.Contains(res.Body.String(), `rows="6"></textarea>`) {
+		t.Fatalf("the bio field of an author without a bio must be empty, got: %s", res.Body.String())
+	}
+
+	list := httptest.NewRecorder()
+	h.AuthorsPage(list, httptest.NewRequest(http.MethodGet, "/authors", nil))
+	if !strings.Contains(list.Body.String(), "No biography yet.") {
+		t.Fatalf("the author list must say that the bio is missing, got: %s", list.Body.String())
+	}
+}
+
+func TestUpdateAuthorRejectsTextTheDatabaseCannotStore(t *testing.T) {
+	tests := map[string]url.Values{
+		"long name":          {"old_name": {"Frank Herbert"}, "name": {strings.Repeat("x", 256)}},
+		"null character":     {"old_name": {"Frank Herbert"}, "name": {"Frank\x00Herbert"}},
+		"null character bio": {"old_name": {"Frank Herbert"}, "name": {"Frank Herbert"}, "bio": {"a\x00b"}},
+	}
+	for name, form := range tests {
+		t.Run(name, func(t *testing.T) {
+			repo := repository.NewInMemoryBookRepository()
+			mustCreate(t, repo, model.Book{Title: "Dune", ISBN: "1", Category: model.Category{Name: "SF"}, Authors: []model.Author{{FullName: "Frank Herbert"}}})
+			res := httptest.NewRecorder()
+
+			NewHandler(repo).UpdateAuthor(res, postForm("/authors/Frank%20Herbert", form))
+
+			if res.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want 422", res.Code)
+			}
+			if book, _ := repo.GetByID(context.Background(), 1); book.Authors[0].FullName != "Frank Herbert" || book.Authors[0].Bio != nil {
+				t.Fatalf("a rejected form must change nothing, got %+v", book.Authors[0])
+			}
+		})
 	}
 }

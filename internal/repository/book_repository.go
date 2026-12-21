@@ -38,6 +38,8 @@ type BookRepository interface {
 	GetByID(ctx context.Context, id int) (model.Book, error)
 	// Update replaces every field of the book with the given id.
 	Update(ctx context.Context, id int, book model.Book) (model.Book, error)
+	// Delete removes the book with its copies and their finished loans. A copy that is
+	// still on loan gives ErrConflict.
 	Delete(ctx context.Context, id int) error
 	// List returns the books that match filter, ordered by id.
 	List(ctx context.Context, filter BookFilter) ([]model.Book, error)
@@ -141,6 +143,10 @@ func (r *gormBookRepository) Update(ctx context.Context, id int, book model.Book
 
 func (r *gormBookRepository) Delete(ctx context.Context, id int) error {
 	result := r.db.WithContext(ctx).Delete(&model.Book{}, id)
+	if errors.Is(result.Error, gorm.ErrForeignKeyViolated) {
+		// The trigger trg_loans_keep_active refuses to delete an active loan.
+		return ErrConflict
+	}
 	if result.Error != nil {
 		return translate(result.Error)
 	}

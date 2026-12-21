@@ -111,6 +111,12 @@ func TestCreateBookRejectsInvalidFormAndKeepsInput(t *testing.T) {
 		{name: "unknown status", form: with("status", "lost"), wantErr: "Status must be"},
 		{name: "negative price", form: with("price", "-1"), wantErr: "Price must be"},
 		{name: "price is not a number", form: with("price", "ten"), wantErr: "Price must be"},
+		{name: "long title", form: with("title", strings.Repeat("x", 256)), wantErr: "Title must be at most 255 characters long."},
+		{name: "long isbn", form: with("isbn", strings.Repeat("9780441172719", 5)), wantErr: "ISBN must be at most 64 characters long."},
+		{name: "long name of the second author", form: with("author", "Frank Herbert, "+strings.Repeat("x", 256)), wantErr: "Author name must be at most 255 characters long."},
+		{name: "long category", form: with("category", strings.Repeat("x", 256)), wantErr: "Category must be at most 255 characters long."},
+		{name: "null character", form: with("title", "Du\x00ne"), wantErr: "Title must not contain a null character."},
+		{name: "invalid UTF-8", form: with("category", "\xff"), wantErr: "Category must be valid UTF-8 text."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -126,7 +132,7 @@ func TestCreateBookRejectsInvalidFormAndKeepsInput(t *testing.T) {
 			if !strings.Contains(body, tt.wantErr) {
 				t.Fatalf("expected error %q in the form, got: %s", tt.wantErr, body)
 			}
-			if !strings.Contains(body, `value="9780441172719"`) && tt.name != "missing isbn" {
+			if !strings.Contains(body, `value="9780441172719"`) && !strings.HasSuffix(tt.name, "isbn") {
 				t.Fatalf("expected the submitted values to stay in the form, got: %s", body)
 			}
 			if books, _ := repo.List(context.Background(), repository.BookFilter{}); len(books) != 0 {
@@ -234,5 +240,72 @@ func TestDeleteBookWithHTMX(t *testing.T) {
 	h.DeleteBook(res, req)
 	if res.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for a deleted book, got %d", res.Code)
+	}
+}
+
+// failingBooks returns err from every write.
+type failingBooks struct {
+	repository.BookRepository
+	err error
+}
+
+func (f failingBooks) Create(context.Context, model.Book) (model.Book, error) {
+	return model.Book{}, f.err
+}
+
+func (f failingBooks) Delete(context.Context, int) error { return f.err }
+
+// forms.js shows the plain-text answer to a refused delete, so it must tell the user
+// what happened and what to do.
+func TestDeleteBookExplainsARefusal(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		wantCode int
+		wantText string
+	}{
+		{"a copy is on loan", repository.ErrConflict, http.StatusConflict, "A copy of this book is on loan."},
+		{"deleted by someone else", repository.ErrNotFound, http.StatusNotFound, "This book is already deleted."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewHandler(failingBooks{err: tt.err})
+			req := httptest.NewRequest(http.MethodDelete, "/books/1", nil)
+			req.SetPathValue("id", "1")
+			req.Header.Set("HX-Request", "true")
+			res := httptest.NewRecorder()
+
+			h.DeleteBook(res, req)
+
+			if res.Code != tt.wantCode || !strings.HasPrefix(res.Body.String(), tt.wantText) {
+				t.Fatalf("got %d %q, want %d %q", res.Code, res.Body.String(), tt.wantCode, tt.wantText)
+			}
+			if ct := res.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+				t.Fatalf("Content-Type = %q, want text/plain", ct)
+			}
+		})
+	}
+}
+
+// The repository is the last line of defense: a value it cannot store is a form error.
+func TestCreateBookShowsValuesTheDatabaseRejects(t *testing.T) {
+	h := NewHandler(failingBooks{err: repository.ErrInvalidValue})
+	res := httptest.NewRecorder()
+
+	h.CreateBook(res, postForm("/books", url.Values{"title": {"Dune"}, "isbn": {"1"}, "author": {"Frank Herbert"}, "category": {"SF"}}))
+
+	if res.Code != http.StatusUnprocessableEntity || !strings.Contains(res.Body.String(), `value="Dune"`) {
+		t.Fatalf("got %d, want 422 with the submitted form: %s", res.Code, res.Body.String())
+	}
+}
+
+// PostgreSQL rejects a null character and invalid UTF-8 with an error, so the search
+// must not pass them on.
+func TestSearchDropsBytesThePostgresTextTypeRejects(t *testing.T) {
+	for _, target := range []string{"/books?q=du%00ne", "/books?q=du%FFne"} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		if got := searchQuery(req); got != "dune" {
+			t.Errorf("searchQuery(%s) = %q, want %q", target, got, "dune")
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
+	"libratrack/internal/validate"
 )
 
 // CategoryHandler serves /api/v1/categories.
@@ -33,9 +34,9 @@ func (h *CategoryHandler) Create(c *gin.Context) {
 		validationError(c, "invalid request body")
 		return
 	}
-	name, ok := requiredString(req.Name)
-	if !ok {
-		validationError(c, "name is required")
+	name, err := requiredText("name", req.Name, validate.MaxNameLength)
+	if err != nil {
+		validationError(c, err.Error())
 		return
 	}
 	category := model.Category{Name: name}

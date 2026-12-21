@@ -11,6 +11,8 @@ import (
 
 	jwt "github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
+
+	"libratrack/internal/validate"
 )
 
 const defaultTokenTTL = 24 * time.Hour
@@ -35,11 +37,12 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-// NormalizeEmail trims and lower-cases an email address and checks its syntax.
+// NormalizeEmail trims and lower-cases an email address and checks its syntax and
+// length.
 func NormalizeEmail(raw string) (string, error) {
 	email := strings.ToLower(strings.TrimSpace(raw))
 	parsed, err := mail.ParseAddress(email)
-	if err != nil || parsed.Address != email {
+	if err != nil || parsed.Address != email || validate.Text(email, validate.MaxNameLength) != nil {
 		return "", ErrInvalidEmail
 	}
 	return email, nil

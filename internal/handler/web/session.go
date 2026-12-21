@@ -221,9 +221,11 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxA
 }
 
 // safeNext accepts only a local path, so the sign-in form cannot redirect to another
-// site ("//evil.example", "/\evil.example", "https://evil.example").
+// site ("//evil.example", "/\evil.example", "https://evil.example"). Browsers read a
+// backslash as a slash, and http.Redirect shortens "/./\evil.example" to
+// "/\evil.example", so a backslash is not accepted anywhere.
 func safeNext(raw string) string {
-	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.HasPrefix(raw, `/\`) {
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.Contains(raw, `\`) {
 		return ""
 	}
 	parsed, err := url.Parse(raw)

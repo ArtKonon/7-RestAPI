@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -232,6 +233,9 @@ func TestSafeNextAcceptsOnlyLocalPaths(t *testing.T) {
 		"books":                   "",
 		"//evil.example":          "",
 		`/\evil.example`:          "",
+		`/./\evil.example`:        "",
+		`/a/../\evil.example`:     "",
+		`/books\..\evil.example`:  "",
 		"https://evil.example/":   "",
 		"javascript:alert(1)":     "",
 		"/%zz":                    "",
@@ -240,6 +244,25 @@ func TestSafeNextAcceptsOnlyLocalPaths(t *testing.T) {
 	for raw, want := range tests {
 		if got := safeNext(raw); got != want {
 			t.Errorf("safeNext(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// http.Redirect cleans the path ("/./x" becomes "/x"), and browsers read "/\" as "//".
+// So the Location header is checked here, not only the result of safeNext.
+func TestSignInNeverRedirectsToAnotherSite(t *testing.T) {
+	h := NewHandler(repository.NewInMemoryBookRepository(), WithAccounts(newAccounts(t)))
+	for i, next := range []string{`/./\evil.example`, `/a/../\evil.example`, "//evil.example", "https://evil.example"} {
+		login := httptest.NewRecorder()
+		h.Login(login, postForm("/login", url.Values{"email": {"reader@example.com"}, "password": {password}, "next": {next}}))
+		register := httptest.NewRecorder()
+		email := "new" + strconv.Itoa(i) + "@example.com"
+		h.Register(register, postForm("/register", registrationForm(email, "new-password-1", "new-password-1", next)))
+
+		for name, res := range map[string]*httptest.ResponseRecorder{"login": login, "register": register} {
+			if res.Code != http.StatusSeeOther || res.Header().Get("Location") != defaultNext {
+				t.Errorf("%s with next=%q: got %d to %q, want 303 to %s", name, next, res.Code, res.Header().Get("Location"), defaultNext)
+			}
 		}
 	}
 }

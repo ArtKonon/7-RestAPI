@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -335,6 +336,58 @@ func TestPostgresBookRepository_DeleteCascades(t *testing.T) {
 	}
 }
 
+// A copy in a reader's hands must stay on record: its book cannot be deleted. When all
+// copies are back, the book goes together with its loan history.
+func TestPostgresBookRepository_DeleteKeepsActiveLoans(t *testing.T) {
+	tx := newTx(t)
+	ctx := context.Background()
+	books := repository.NewGormBookRepository(tx)
+	loans := repository.NewLoanRepository(tx)
+	category := mustCategory(t, tx, "Repo Test Lent")
+	author := mustAuthor(t, tx, "Repo Test Lent Author", nil)
+	book := mustBook(t, books, "repo-test-045", category.ID, ref(author.ID))
+	returned := mustCopy(t, tx, book.ID, "REPO-TEST-045-1", model.CopyStatusAvailable)
+	lent := mustCopy(t, tx, book.ID, "REPO-TEST-045-2", model.CopyStatusAvailable)
+	user := mustUser(t, tx, "repo-test-lent@example.com")
+	due := time.Now().Add(24 * time.Hour)
+
+	old, err := loans.Create(ctx, returned.ID, user.ID, due)
+	if err != nil {
+		t.Fatalf("lend the first copy: %v", err)
+	}
+	if _, err := loans.Return(ctx, old.ID); err != nil {
+		t.Fatalf("return the first copy: %v", err)
+	}
+	active, err := loans.Create(ctx, lent.ID, user.ID, due)
+	if err != nil {
+		t.Fatalf("lend the second copy: %v", err)
+	}
+
+	err = attempt(t, tx, func() error { return books.Delete(ctx, book.ID) })
+	if !errors.Is(err, repository.ErrConflict) {
+		t.Fatalf("Delete with an active loan: got %v, want ErrConflict", err)
+	}
+	if mine, err := loans.ListByUser(ctx, user.ID); err != nil || len(mine) != 2 {
+		t.Fatalf("loans after the refused Delete = %d, %v; want 2", len(mine), err)
+	}
+
+	// The rule is in the database, so it covers every way to lose the row.
+	err = attempt(t, tx, func() error { return tx.Exec("DELETE FROM users WHERE id = ?", user.ID).Error })
+	if err == nil {
+		t.Fatal("deleting a user with an active loan must fail")
+	}
+
+	if _, err := loans.Return(ctx, active.ID); err != nil {
+		t.Fatalf("return the second copy: %v", err)
+	}
+	if err := books.Delete(ctx, book.ID); err != nil {
+		t.Fatalf("Delete after every copy came back: %v", err)
+	}
+	if mine, err := loans.ListByUser(ctx, user.ID); err != nil || len(mine) != 0 {
+		t.Fatalf("loan history after Delete = %d, %v; want 0", len(mine), err)
+	}
+}
+
 func TestPostgresBookRepository_ListFiltersAndPages(t *testing.T) {
 	tx := newTx(t)
 	ctx := context.Background()
@@ -500,6 +553,50 @@ func TestPostgresCopyRepository_CreateListAvailability(t *testing.T) {
 	})
 	if !errors.Is(err, repository.ErrInvalidReference) {
 		t.Fatalf("copy of an unknown book: got %v, want ErrInvalidReference", err)
+	}
+}
+
+// Handlers check their input first. When a value still does not fit, the repositories
+// must call it invalid instead of returning a raw driver error, which becomes a 500.
+func TestPostgresRejectsValuesThatDoNotFit(t *testing.T) {
+	tx := newTx(t)
+	ctx := context.Background()
+	books := repository.NewGormBookRepository(tx)
+	categories := repository.NewCategoryRepository(tx)
+	category := mustCategory(t, tx, "Repo Test Limits")
+	author := mustAuthor(t, tx, "Repo Test Limits Author", nil)
+	book := mustBook(t, books, "repo-test-065", category.ID, ref(author.ID))
+	price := 1e9 // NUMERIC(10, 2) ends at 99999999.99
+
+	tests := []struct {
+		name string
+		call func() error
+	}{
+		{name: "text too long", call: func() error {
+			return categories.Create(ctx, &model.Category{Name: strings.Repeat("x", 256)})
+		}},
+		{name: "null character", call: func() error {
+			return categories.Create(ctx, &model.Category{Name: "a\x00b"})
+		}},
+		{name: "invalid UTF-8", call: func() error {
+			return categories.Create(ctx, &model.Category{Name: "\xff"})
+		}},
+		{name: "number out of range", call: func() error {
+			_, err := books.Create(ctx, model.Book{
+				Title: "Bad", ISBN: "repo-test-066", CategoryID: category.ID, Authors: []model.Author{ref(author.ID)}, Price: &price,
+			})
+			return err
+		}},
+		{name: "CHECK constraint", call: func() error {
+			return repository.NewCopyRepository(tx).Create(ctx, &model.Copy{BookID: book.ID, InventoryNo: "REPO-TEST-065-1", Status: "broken"})
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := attempt(t, tx, tt.call); !errors.Is(err, repository.ErrInvalidValue) {
+				t.Fatalf("got %v, want ErrInvalidValue", err)
+			}
+		})
 	}
 }
 

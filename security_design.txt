@@ -73,7 +73,8 @@ Request forgery and redirects
   DELETE (by Sec-Fetch-Site or Origin) gets 403. Safe methods always pass.
 - The JSON API is not checked this way: it needs a bearer token, which a browser
   does not add by itself.
-- The "next" parameter of /login and /register accepts only a local path.
+- The "next" parameter of /login and /register accepts only a local path without a
+  backslash.
 
 Passwords and sign-in
 - Passwords are 8 to 72 bytes, stored as bcrypt hashes, never trimmed.
@@ -90,6 +91,13 @@ Passwords and sign-in
 - The client address is the peer address. X-Forwarded-For counts only from proxies
   listed in TRUSTED_PROXIES.
 - The limiter counters live in memory: one server instance counts on its own.
+
+Input and data protection
+- Handlers check every text against the length of its column and reject a null
+  character and invalid UTF-8 (package validate). A database error that is left becomes
+  422, never a 500 with details.
+- An active loan cannot be deleted: a database trigger stops the delete of its copy,
+  book or user (409). Finished loans are deleted together with the book.
 
 DTO and mass-assignment controls
 - RegisterRequest and LoginRequest hold only email and password; a role in the body
@@ -121,5 +129,7 @@ Secrets and configuration
 Logging and errors
 - The request log holds method, path, status, latency, client address and user agent.
   Request bodies, and so passwords, are never logged.
+- The SQL log shows the queries with $1 instead of the values, so it holds no emails
+  and no password hashes.
 - A panic gives a generic 500; the details go only to the log.
 - Errors use one JSON envelope and never contain driver messages or stack traces.

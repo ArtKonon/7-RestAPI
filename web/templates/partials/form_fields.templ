@@ -45,11 +45,11 @@ templ BookFormFields(form BookForm) {
 	<div class="field-group">
 		<div class="field">
 			<label for="title">Title</label>
-			<input id="title" name="title" type="text" value={ form.Title } required/>
+			<input id="title" name="title" type="text" value={ form.Title } maxlength="255" required/>
 		</div>
 		<div class="field">
 			<label for="isbn">ISBN</label>
-			<input id="isbn" name="isbn" type="text" value={ form.ISBN } required/>
+			<input id="isbn" name="isbn" type="text" value={ form.ISBN } maxlength="64" required/>
 		</div>
 	</div>
 	<div class="field-group">
@@ -59,7 +59,7 @@ templ BookFormFields(form BookForm) {
 		</div>
 		<div class="field">
 			<label for="category">Category</label>
-			<input id="category" name="category" type="text" value={ form.Category } required/>
+			<input id="category" name="category" type="text" value={ form.Category } maxlength="255" required/>
 		</div>
 	</div>
 	<div class="field-group">

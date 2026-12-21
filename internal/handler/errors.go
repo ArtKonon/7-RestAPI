@@ -30,6 +30,8 @@ func writeRepoError(c *gin.Context, err error, msg errorMessages) {
 		apierror.Write(c, http.StatusConflict, apierror.CodeConflict, fallback(msg.Conflict, "the request conflicts with existing data"))
 	case errors.Is(err, repository.ErrInvalidReference):
 		apierror.Write(c, http.StatusUnprocessableEntity, apierror.CodeInvalidReference, fallback(msg.InvalidReference, "a referenced record does not exist"))
+	case errors.Is(err, repository.ErrInvalidValue):
+		validationError(c, "a value is too long, out of range or has characters that cannot be stored")
 	default:
 		apierror.Internal(c, err)
 	}

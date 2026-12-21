@@ -146,9 +146,14 @@ func (s stubBooks) Update(context.Context, int, model.Book) (model.Book, error) 
 	return model.Book{}, s.err
 }
 
+func (s stubBooks) Delete(context.Context, int) error { return s.err }
+
 func TestBooks_ValidationAndErrorMapping(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	valid := `{"title":"t","isbn":"i","category_id":1,"author_ids":[1]}`
+	// with returns valid with one more field; a later duplicate key wins in JSON.
+	with := func(field string) string { return strings.TrimSuffix(valid, "}") + "," + field + "}" }
+	long := strings.Repeat("x", 256)
 	tests := []struct {
 		name       string
 		repoErr    error
@@ -163,6 +168,15 @@ func TestBooks_ValidationAndErrorMapping(t *testing.T) {
 		{name: "negative author id", method: http.MethodPost, target: "/books", body: `{"title":"t","isbn":"i","category_id":1,"author_ids":[-1]}`, wantStatus: 422, wantCode: "validation_error"},
 		{name: "unknown status", method: http.MethodPost, target: "/books", body: `{"title":"t","isbn":"i","category_id":1,"author_ids":[1],"status":"lost"}`, wantStatus: 422, wantCode: "validation_error"},
 		{name: "negative price", method: http.MethodPost, target: "/books", body: `{"title":"t","isbn":"i","category_id":1,"author_ids":[1],"price":-1}`, wantStatus: 422, wantCode: "validation_error"},
+		{name: "long title", method: http.MethodPost, target: "/books", body: with(`"title":"` + long + `"`), wantStatus: 422, wantCode: "validation_error"},
+		{name: "long isbn", method: http.MethodPost, target: "/books", body: with(`"isbn":"` + long[:65] + `"`), wantStatus: 422, wantCode: "validation_error"},
+		{name: "null character in the title", method: http.MethodPost, target: "/books", body: with(`"title":"a\u0000b"`), wantStatus: 422, wantCode: "validation_error"},
+		{name: "null character in the description", method: http.MethodPost, target: "/books", body: with(`"description":"a\u0000b"`), wantStatus: 422, wantCode: "validation_error"},
+		{name: "year over the INTEGER range", method: http.MethodPost, target: "/books", body: with(`"published_year":99999999999`), wantStatus: 422, wantCode: "validation_error"},
+		{name: "year zero", method: http.MethodPost, target: "/books", body: with(`"published_year":0`), wantStatus: 422, wantCode: "validation_error"},
+		{name: "value the database rejects", repoErr: repository.ErrInvalidValue, method: http.MethodPost, target: "/books", body: valid, wantStatus: 422, wantCode: "validation_error"},
+		{name: "delete of a book on loan", repoErr: repository.ErrConflict, method: http.MethodDelete, target: "/books/5", wantStatus: 409, wantCode: "conflict"},
+		{name: "delete of a missing book", repoErr: repository.ErrNotFound, method: http.MethodDelete, target: "/books/5", wantStatus: 404, wantCode: "not_found"},
 		{name: "unknown reference", repoErr: repository.ErrInvalidReference, method: http.MethodPost, target: "/books", body: valid, wantStatus: 422, wantCode: "invalid_reference"},
 		{name: "duplicate isbn", repoErr: repository.ErrConflict, method: http.MethodPost, target: "/books", body: valid, wantStatus: 409, wantCode: "conflict"},
 		{name: "update of a missing book", repoErr: repository.ErrNotFound, method: http.MethodPut, target: "/books/5", body: valid, wantStatus: 404, wantCode: "not_found"},
@@ -175,6 +189,7 @@ func TestBooks_ValidationAndErrorMapping(t *testing.T) {
 			router := gin.New()
 			router.POST("/books", h.Create)
 			router.PUT("/books/:id", h.Update)
+			router.DELETE("/books/:id", h.Delete)
 
 			res := serve(t, router, tt.method, tt.target, tt.body)
 			if res.Code != tt.wantStatus || errorCode(t, res) != tt.wantCode {
@@ -192,9 +207,60 @@ func TestBooks_ListRejectsBadCategoryID(t *testing.T) {
 	router := gin.New()
 	router.GET("/books", NewBookHandler(stubBooks{}).List)
 
-	res := serve(t, router, http.MethodGet, "/books?category_id=abc", "")
-	if res.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d %s", res.Code, res.Body.String())
+	for _, query := range []string{"?category_id=abc", "?category_id=0", "?category=%FF", "?category=%00"} {
+		res := serve(t, router, http.MethodGet, "/books"+query, "")
+		if res.Code != http.StatusBadRequest || errorCode(t, res) != "validation_error" {
+			t.Fatalf("GET /books%s: expected 400 validation_error, got %d %s", query, res.Code, res.Body.String())
+		}
+	}
+}
+
+type stubAuthors struct{ repository.AuthorRepository }
+
+func (stubAuthors) Create(_ context.Context, author *model.Author) error {
+	author.ID = 1
+	return nil
+}
+
+type stubCategories struct{ repository.CategoryRepository }
+
+func (stubCategories) Create(_ context.Context, category *model.Category) error {
+	category.ID = 1
+	return nil
+}
+
+func TestAuthorsAndCategories_CreateValidation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/authors", NewAuthorHandler(stubAuthors{}).Create)
+	router.POST("/categories", NewCategoryHandler(stubCategories{}).Create)
+	// The limit counts characters, as VARCHAR(255) does, not bytes.
+	longest, tooLong := strings.Repeat("\u00e9", 255), strings.Repeat("\u00e9", 256)
+
+	tests := []struct {
+		name       string
+		target     string
+		body       string
+		wantStatus int
+	}{
+		{name: "author", target: "/authors", body: `{"full_name":"` + longest + `","bio":"b"}`, wantStatus: 201},
+		{name: "author without a name", target: "/authors", body: `{"bio":"b"}`, wantStatus: 422},
+		{name: "author with a long name", target: "/authors", body: `{"full_name":"` + tooLong + `"}`, wantStatus: 422},
+		{name: "null character in the bio", target: "/authors", body: `{"full_name":"a","bio":"a\u0000b"}`, wantStatus: 422},
+		{name: "category", target: "/categories", body: `{"name":"` + longest + `"}`, wantStatus: 201},
+		{name: "category without a name", target: "/categories", body: `{"name":" "}`, wantStatus: 422},
+		{name: "category with a long name", target: "/categories", body: `{"name":"` + tooLong + `"}`, wantStatus: 422},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := serve(t, router, http.MethodPost, tt.target, tt.body)
+			if res.Code != tt.wantStatus {
+				t.Fatalf("expected %d, got %d %s", tt.wantStatus, res.Code, res.Body.String())
+			}
+			if tt.wantStatus == 422 && errorCode(t, res) != "validation_error" {
+				t.Fatalf("expected validation_error, got %s", res.Body.String())
+			}
+		})
 	}
 }
 
@@ -216,6 +282,7 @@ func TestCopies_CreateValidationAndUnknownBook(t *testing.T) {
 		{name: "default status", body: `{"inventory_no":"INV-1"}`, wantStatus: 201},
 		{name: "missing inventory number", body: `{"status":"available"}`, wantStatus: 422},
 		{name: "invalid status", body: `{"inventory_no":"INV-1","status":"broken"}`, wantStatus: 422},
+		{name: "long inventory number", body: `{"inventory_no":"` + strings.Repeat("1", 101) + `"}`, wantStatus: 422},
 		{name: "unknown book", repoErr: repository.ErrInvalidReference, body: `{"inventory_no":"INV-1"}`, wantStatus: 404},
 		{name: "duplicate inventory number", repoErr: repository.ErrConflict, body: `{"inventory_no":"INV-1"}`, wantStatus: 409},
 	}

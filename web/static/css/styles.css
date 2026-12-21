@@ -165,6 +165,10 @@ code {
   background: #f8fbff;
 }
 
+.book-table .muted-text {
+  color: var(--muted);
+}
+
 .actions {
   display: flex;
   gap: 8px;
@@ -201,6 +205,22 @@ code {
   background: var(--danger-soft);
   border: 1px solid #f4b7b7;
   color: #8a1f1f;
+}
+
+/* A message about a failed action; it stays in view wherever the page is scrolled. */
+.notice {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: 640px;
+  margin: 0 auto;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
 }
 
 .book-form,

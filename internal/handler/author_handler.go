@@ -7,6 +7,7 @@ import (
 
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
+	"libratrack/internal/validate"
 )
 
 // AuthorHandler serves /api/v1/authors.
@@ -31,9 +32,13 @@ func (h *AuthorHandler) Create(c *gin.Context) {
 		validationError(c, "invalid request body")
 		return
 	}
-	name, ok := requiredString(req.FullName)
-	if !ok {
-		validationError(c, "full_name is required")
+	name, err := requiredText("full_name", req.FullName, validate.MaxNameLength)
+	if err != nil {
+		validationError(c, err.Error())
+		return
+	}
+	if err := checkOptionalText("bio", req.Bio); err != nil {
+		validationError(c, err.Error())
 		return
 	}
 	author := model.Author{FullName: name, Bio: req.Bio}

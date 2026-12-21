@@ -45,7 +45,7 @@ templ StartContent(viewer partials.Viewer) {
 				</div>
 				<div class="metric-card">
 					<span class="metric-label">Live</span>
-					<div id="clock-box" class="mini-clock" hx-get="/clock" hx-trigger="every 2s" hx-target="#clock-box" hx-swap="innerHTML">
+					<div id="clock-box" class="mini-clock" hx-get="/clock" hx-trigger="every 2s" hx-target="#clock-box" hx-swap="innerHTML" data-quiet>
 						@ClockBox(currentClock())
 					</div>
 				</div>

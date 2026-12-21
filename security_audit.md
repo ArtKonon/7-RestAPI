@@ -4,7 +4,7 @@ Scope: the server started with `go run ./cmd/api` (`app.NewRouterWithDB`): the J
 API, the web UI, configuration and the database layer. The in-memory course router
 (`app.NewRouter`) has no accounts and is out of scope.
 
-Date: 2026-12-14. Code: the changes after commit `07bd13d`. The access rules are in
+Date: 2026-12-22. Code: the changes after commit `6f972ea`. The access rules are in
 [security_design.txt](security_design.txt).
 
 Status values: **Fixed** (the code closes the issue, and a test checks it where a test
@@ -21,7 +21,7 @@ trade-off, kept on purpose).
 | 4 | SQL injection in the role update | High | Fixed |
 | 5 | Weak or missing JWT secret, loose token checks | High | Fixed |
 | 6 | Account enumeration through sign-in | Medium | Fixed |
-| 7 | Password guessing (no sign-in limit) | Medium | Fixed |
+| 7 | Password guessing (no sign-in limit) | Medium | Fixed, but see 29 |
 | 8 | Client address spoofing with `X-Forwarded-For` | Medium | Fixed |
 | 9 | Cross-site request forgery on web forms | Medium | Fixed |
 | 10 | Open redirect after sign-in | Medium | Fixed |
@@ -39,8 +39,17 @@ trade-off, kept on purpose).
 | 22 | Rate limiters are per instance and in memory | Low | Accepted |
 | 23 | CORS allows every origin | Low | Accepted |
 | 24 | Registration shows whether an email is taken | Low | Accepted |
-
-There are no open findings.
+| 25 | Emails and password hashes in the SQL log | Medium | Fixed |
+| 26 | Deleting a book erased active loans | Medium | Fixed |
+| 27 | Input that the database rejects gave a 500 | Low | Fixed |
+| 28 | `ADMIN_EMAIL` promotes an account that a stranger may have created | Medium | Open |
+| 29 | Parallel requests get around the sign-in limit | Medium | Open |
+| 30 | The last administrator can lose the role | Low | Open |
+| 31 | Sign-out does not revoke the token | Low | Open |
+| 32 | The `Secure` cookie flag depends on a client header | Low | Open |
+| 33 | Line breaks from the address reach the request log | Low | Open |
+| 34 | Compose opens the PostgreSQL port on every interface | Low | Open |
+| 35 | No automatic check for vulnerable dependencies | Low | Open |
 
 ## Fixed
 
@@ -117,9 +126,14 @@ There are no open findings.
 
 ### 10. Open redirect after sign-in
 - Severity: Medium. Status: Fixed.
-- Fix: the `next` parameter of sign-in and registration accepts only a local path;
-  `//host`, `/\host` and absolute URLs open the default page instead.
-- Tests: `TestSafeNextAcceptsOnlyLocalPaths`, `TestRegisterIgnoresForeignNext`.
+- Fix: the `next` parameter of sign-in and registration accepts only a local path
+  without a backslash; `//host`, `/\host` and absolute URLs open the default page
+  instead.
+- The first fix was incomplete: `/./\host` passed the check, `http.Redirect` shortened
+  it to `/\host`, and browsers read that as another site. Found on 2026-12-21, fixed on
+  2026-12-22. The new test checks the `Location` header, not only the check function.
+- Tests: `TestSafeNextAcceptsOnlyLocalPaths`, `TestSignInNeverRedirectsToAnotherSite`,
+  `TestRegisterIgnoresForeignNext`.
 
 ### 11. Mass assignment through model binding
 - Severity: Medium. Status: Fixed.
@@ -170,6 +184,7 @@ There are no open findings.
 - Severity: Low. Status: Fixed.
 - Fix: the request log holds the method, path, status, latency, client address and
   user agent. Request bodies are never logged, and passwords travel only in bodies.
+  The SQL log is finding 25.
 
 ### 19. API role changes took effect only at the next sign-in
 - Severity: Medium. Status: Fixed.
@@ -210,6 +225,39 @@ There are no open findings.
 - Tests: `TestRegister_LimitedPerAddress`, `TestRegister_LimitCountsTakenEmailsButNotTypos`,
   `TestRegisterIsLimitedPerAddress` (web), `TestRegistrationLimiter`.
 
+### 25. Emails and password hashes in the SQL log
+- Severity: Medium. Status: Fixed (2026-12-22).
+- Finding: GORM wrote every query with its values, so the log held the email of each
+  sign-in and the bcrypt hash of each new account. The levels `warn` and `error` did
+  not help: a registration with a taken email logged the failed `INSERT` with the hash.
+- Fix: the log shows `$1` instead of the values on every level
+  (`ParameterizedQueries` in `internal/repository/db.go`).
+- Logs written before the fix still hold these values. Recreate the container or delete
+  the old log files.
+- Tests: `TestSQLLogHidesValues`.
+
+### 26. Deleting a book erased active loans
+- Severity: Medium. Status: Fixed (2026-12-22).
+- Finding: deleting a book removed its copies and all their loans, so the only record
+  of who has a copy disappeared without an error.
+- Fix: a database trigger (`migrations/000006_keep_active_loans.up.sql`) refuses to
+  delete a loan that is not returned. The API and the web UI answer `409`. When every
+  copy is back, the book is deleted together with its loan history. The rule is in the
+  database, so a loan created at the same moment cannot get around it.
+- Tests: `TestPostgresBookRepository_DeleteKeepsActiveLoans`,
+  `TestDeleteBookExplainsARefusal`.
+
+### 27. Input that the database rejects gave a 500
+- Severity: Low. Status: Fixed (2026-12-22).
+- Finding: a text longer than its column, a year outside `INTEGER`, a null character or
+  invalid UTF-8 reached PostgreSQL and came back as `500`, also on the public
+  `GET /api/v1/books?category=`.
+- Fix: the handlers check input against the column limits (`internal/validate`) and
+  answer `422`, or `400` for a query parameter. The repositories translate the
+  database errors that are left into `422`.
+- Tests: `TestText`, `TestBooks_ValidationAndErrorMapping`,
+  `TestAuthorsAndCategories_CreateValidation`, `TestPostgresRejectsValuesThatDoNotFit`.
+
 ## Accepted
 
 ### 22. Rate limiters are per instance and in memory
@@ -231,3 +279,56 @@ There are no open findings.
   tells whether an email has an account. Hiding it needs email confirmation, which the
   project does not have. The registration limit (finding 21) slows down such probing
   to 20 emails per address per hour.
+
+## Open
+
+### 28. `ADMIN_EMAIL` promotes an account that a stranger may have created
+- Severity: Medium. Status: Open.
+- Registration is public and does not confirm the email. If `ADMIN_EMAIL` is set after
+  the server went public, someone may already own that account. The next start gives
+  the account the admin role and keeps its password.
+- Recommendation: when `ADMIN_PASSWORD` is set, promote the account only if the
+  password matches. Until then set `ADMIN_EMAIL` before the first public start.
+
+### 29. Parallel requests get around the sign-in limit
+- Severity: Medium. Status: Open.
+- The limiter checks an attempt and counts it in two separate steps, so requests sent
+  at the same time all pass the check. It also counts every IPv6 address separately,
+  although one client usually has a whole /64 network, and it keeps submitted emails of
+  any length in memory.
+- Recommendation: count the attempt in the same step as the check; count IPv6 clients
+  by /64; keep a hash of the email.
+
+### 30. The last administrator can lose the role
+- Severity: Low. Status: Open.
+- `PUT /api/v1/users/{id}/role` can demote the only admin. Then nobody can manage roles
+  until a restart with `ADMIN_EMAIL`.
+- Recommendation: answer `409`.
+
+### 31. Sign-out does not revoke the token
+- Severity: Low. Status: Open.
+- `POST /logout` deletes the cookie, but the token in it stays valid for up to 12 hours.
+- Recommendation: keep a session version in `users` and raise it at sign-out.
+
+### 32. The `Secure` cookie flag depends on a client header
+- Severity: Low. Status: Open.
+- The flag follows `X-Forwarded-Proto` from any client and ignores `TRUSTED_PROXIES`.
+  Behind a proxy that does not send the header the cookie has no `Secure` flag.
+- Recommendation: a `COOKIE_SECURE` setting.
+
+### 33. Line breaks from the address reach the request log
+- Severity: Low. Status: Open.
+- The request log prints the decoded path, so `%0A` in an address starts a new line and
+  can imitate another log entry.
+- Recommendation: print the path with `%q`.
+
+### 34. Compose opens the PostgreSQL port on every interface
+- Severity: Low. Status: Open.
+- `docker-compose.yml` publishes port 5432 with a well-known password.
+- Recommendation: `127.0.0.1:5432:5432`.
+
+### 35. No automatic check for vulnerable dependencies
+- Severity: Low. Status: Open.
+- Dependabot alerts are off and CI runs no `govulncheck`. `pgx` 5.5.5 has published
+  vulnerabilities; the server does not call the affected functions.
+- Recommendation: turn the alerts on, add `govulncheck` to CI and update `pgx`.

@@ -9,16 +9,14 @@ import (
 
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
+	"libratrack/internal/validate"
 	pages "libratrack/web/templates/pages"
 	"libratrack/web/templates/partials"
 )
 
-// maxPrice is the largest value of the NUMERIC(10, 2) price column.
-const maxPrice = 99999999.99
-
 // ListBooksPage handles GET /books?q=. The search matches title, author and category.
 func (h *Handler) ListBooksPage(w http.ResponseWriter, r *http.Request) {
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	query := searchQuery(r)
 	books, err := h.repo.List(r.Context(), repository.BookFilter{Search: query})
 	if err != nil {
 		serverError(w, err)
@@ -30,6 +28,13 @@ func (h *Handler) ListBooksPage(w http.ResponseWriter, r *http.Request) {
 	}
 	viewer := h.viewer(r)
 	h.renderPage(w, r, pages.BooksPage(items, viewer, query), pages.BooksContent(items, viewer, query), http.StatusOK)
+}
+
+// searchQuery returns the trimmed ?q= value without the characters that PostgreSQL
+// rejects (a null character, invalid UTF-8), so any address gives a page.
+func searchQuery(r *http.Request) string {
+	query := strings.ReplaceAll(r.URL.Query().Get("q"), "\x00", "")
+	return strings.TrimSpace(strings.ToValidUTF8(query, ""))
 }
 
 // NewBookPage handles GET /books/new.
@@ -121,7 +126,11 @@ func (h *Handler) DeleteBook(w http.ResponseWriter, r *http.Request) {
 	}
 	err := h.repo.Delete(r.Context(), id)
 	if errors.Is(err, repository.ErrNotFound) {
-		http.Error(w, "book not found", http.StatusNotFound)
+		http.Error(w, "This book is already deleted. Reload the page.", http.StatusNotFound)
+		return
+	}
+	if errors.Is(err, repository.ErrConflict) {
+		http.Error(w, "A copy of this book is on loan. Take it back before you delete the book.", http.StatusConflict)
 		return
 	}
 	if err != nil {
@@ -148,6 +157,9 @@ func (h *Handler) renderBookFormError(w http.ResponseWriter, r *http.Request, fo
 		h.renderBookForm(w, r, form, title, http.StatusConflict)
 	case errors.Is(err, repository.ErrInvalidReference):
 		form.Error = "Author and category are required."
+		h.renderBookForm(w, r, form, title, http.StatusUnprocessableEntity)
+	case errors.Is(err, repository.ErrInvalidValue):
+		form.Error = "One of the values is too long or has characters that cannot be stored."
 		h.renderBookForm(w, r, form, title, http.StatusUnprocessableEntity)
 	case errors.Is(err, repository.ErrNotFound):
 		http.Error(w, "book not found", http.StatusNotFound)
@@ -188,8 +200,33 @@ func parseBookForm(r *http.Request) partials.BookForm {
 		form.Error = "Status must be Available, Checked out or Archived."
 	case !priceOK:
 		form.Error = "Price must be a number from 0 to 99999999.99."
+	default:
+		form.Error = textError(form)
 	}
 	return form
+}
+
+// textError returns the message for the first text of the form that does not fit its
+// column, or "" when every text does.
+func textError(form partials.BookForm) string {
+	type field struct {
+		label, value string
+		maxLength    int
+	}
+	fields := []field{
+		{"Title", form.Title, validate.MaxNameLength},
+		{"ISBN", form.ISBN, validate.MaxISBNLength},
+		{"Category", form.Category, validate.MaxNameLength},
+	}
+	for _, name := range splitAuthors(form.Author) {
+		fields = append(fields, field{"Author name", name, validate.MaxNameLength})
+	}
+	for _, f := range fields {
+		if err := validate.Text(f.value, f.maxLength); err != nil {
+			return f.label + " " + err.Error() + "."
+		}
+	}
+	return ""
 }
 
 func newBookFromForm(form partials.BookForm) model.Book {
@@ -292,7 +329,7 @@ func parsePrice(raw string) (*float64, bool) {
 		return nil, true
 	}
 	value, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > maxPrice {
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > validate.MaxPrice {
 		return nil, false
 	}
 	rounded := math.Round(value*100) / 100

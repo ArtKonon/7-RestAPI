@@ -15,7 +15,8 @@ how the two fit together.
   copies and their availability; categories; authors.
 - **Accounts and roles:** `reader`, `librarian`, `admin`. JWT bearer tokens for the
   API, a session cookie for the web UI.
-- **Loans:** librarians lend and take back copies; readers see their own loans.
+- **Loans:** librarians lend and take back copies; readers see their own loans. A book
+  with a copy on loan cannot be deleted.
 - **Web UI:** book list with live search, author index, create, edit and delete books,
   rename authors, sign in, create an account.
 - **API reference:** OpenAPI 3 specification with Swagger UI at `/swagger/index.html`.
@@ -71,7 +72,7 @@ curl -s localhost:8080/api/v1/books -H "Authorization: Bearer $TOKEN" \
 | `ADMIN_EMAIL` | empty | This account becomes `admin` at startup. |
 | `ADMIN_PASSWORD` | empty | With `ADMIN_EMAIL`: creates the account if it does not exist (8 to 72 bytes). An existing account keeps its password. |
 | `TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDRs of reverse proxies that may set `X-Forwarded-For`. Empty: the peer address is the client address. |
-| `DB_LOG_LEVEL` | `info` | `silent`, `error`, `warn` or `info`; `info` logs every SQL query. |
+| `DB_LOG_LEVEL` | `info` | `silent`, `error`, `warn` or `info`; `info` logs every SQL query, without the values in it. |
 | `GIN_MODE` | `release` | `debug`, `test` or `release`. |
 
 An invalid value stops the server with a clear message, for example a short
@@ -118,6 +119,8 @@ Common rules:
   `{"error":{"code":"not_found","message":"book not found"}}`.
 - A path id is an integer from 0 to 4294967295; anything else gives `400 invalid_id`.
 - Lists are ordered by id. `page` starts at 1; `limit` is 10 by default and at most 100.
+- Texts are limited to the size of their columns: 255 characters for titles, names and
+  emails, 64 for an ISBN, 100 for an inventory number. A longer text gives `422`.
 - An unknown route gives a JSON `404`, an unsupported method a JSON `405`.
 - Too many failed sign-ins or registrations give `429` with `Retry-After`.
 
@@ -165,6 +168,7 @@ internal/repository/  PostgreSQL (GORM) and in-memory repositories, migration ru
 internal/auth/        bcrypt passwords, JWT, sign-in and registration
 internal/middleware/  logging, panic recovery, CORS, JWT authentication, roles
 internal/ratelimit/   limiter for failed sign-ins
+internal/validate/    limits of user input: text length, characters, years
 internal/config/      settings from the environment
 internal/model/       data types and request DTOs
 internal/apierror/    the JSON error envelope
@@ -220,11 +224,16 @@ it is not part of the product.
   time does not tell which emails have accounts.
 - **Schema only through migrations.** There is no ORM auto-migration; the repository
   tests apply the same SQL migrations as production.
+- **Deleting a book.** While a copy is on loan, the delete gives `409`: the loan is the
+  only record of who has the copy. When every copy is back, the book is deleted together
+  with its copies and loan history. A database trigger keeps the rule, so no other code
+  path can break it. To keep the history, set the status to `archived` instead.
 - **Container image.** A static binary on distroless (no shell), run as a non-root
   user. Templates, static files and Swagger UI are embedded in the binary, so the
   image holds only the binary and `migrations/`.
 - **Errors.** Database errors become `404`, `409` or `422`; a panic becomes a generic
-  `500`, and the details go only to the log.
+  `500`, and the details go only to the log. The SQL log holds no values, because they
+  include emails and password hashes.
 - **One forced change to an official file.** The theme 8 check needs the module name
   `libratrack`, while the course template uses `homework`. So
   `internal/app/helpers_test.go` imports `libratrack/internal/app`. This is the only

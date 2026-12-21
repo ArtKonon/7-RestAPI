@@ -1,6 +1,8 @@
 package auth_test
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +24,18 @@ func TestHashPasswordAndCompare(t *testing.T) {
 	}
 	if err := auth.ComparePassword("wrong-pass", hash); err == nil {
 		t.Fatal("ComparePassword must reject a wrong password")
+	}
+}
+
+// The email column holds 255 characters; a longer address must not reach the database.
+func TestNormalizeEmailLimitsTheLength(t *testing.T) {
+	const domain = "@example.com"
+	longest := strings.Repeat("a", 255-len(domain)) + domain
+	if got, err := auth.NormalizeEmail(longest); err != nil || got != longest {
+		t.Fatalf("an address of 255 characters must be valid, got error %v", err)
+	}
+	if _, err := auth.NormalizeEmail("a" + longest); !errors.Is(err, auth.ErrInvalidEmail) {
+		t.Fatalf("an address of 256 characters: got %v, want ErrInvalidEmail", err)
 	}
 }
 

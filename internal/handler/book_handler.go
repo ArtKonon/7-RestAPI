@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -10,10 +12,8 @@ import (
 	"libratrack/internal/apierror"
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
+	"libratrack/internal/validate"
 )
-
-// maxPrice is the largest value of the NUMERIC(10, 2) price column.
-const maxPrice = 99999999.99
 
 // BookHandler serves /api/v1/books of the server: a book refers to its category and
 // authors by id and the response embeds them.
@@ -83,26 +83,26 @@ func newBookResponse(book model.Book) bookResponse {
 	}
 }
 
-// toBook validates the request and returns the book or a validation message.
-func (r bookRequest) toBook() (model.Book, string) {
-	title, ok := requiredString(r.Title)
-	if !ok {
-		return model.Book{}, "title is required"
+// toBook validates the request. The error text is the message for the client.
+func (r bookRequest) toBook() (model.Book, error) {
+	title, err := requiredText("title", r.Title, validate.MaxNameLength)
+	if err != nil {
+		return model.Book{}, err
 	}
-	isbn, ok := requiredString(r.ISBN)
-	if !ok {
-		return model.Book{}, "isbn is required"
+	isbn, err := requiredText("isbn", r.ISBN, validate.MaxISBNLength)
+	if err != nil {
+		return model.Book{}, err
 	}
 	if r.CategoryID == nil || *r.CategoryID <= 0 {
-		return model.Book{}, "category_id must be a positive integer"
+		return model.Book{}, errors.New("category_id must be a positive integer")
 	}
 	if len(r.AuthorIDs) == 0 {
-		return model.Book{}, "author_ids must contain at least one author id"
+		return model.Book{}, errors.New("author_ids must contain at least one author id")
 	}
 	authors := make([]model.Author, 0, len(r.AuthorIDs))
 	for _, id := range r.AuthorIDs {
 		if id <= 0 {
-			return model.Book{}, "author_ids must contain positive integers"
+			return model.Book{}, errors.New("author_ids must contain positive integers")
 		}
 		authors = append(authors, model.Author{ID: id})
 	}
@@ -111,10 +111,18 @@ func (r bookRequest) toBook() (model.Book, string) {
 		status = *r.Status
 	}
 	if !model.IsValidBookStatus(status) {
-		return model.Book{}, "status must be one of available, checked_out, archived"
+		return model.Book{}, errors.New("status must be one of available, checked_out, archived")
 	}
-	if r.Price != nil && (*r.Price < 0 || *r.Price > maxPrice) {
-		return model.Book{}, "price must be between 0 and 99999999.99"
+	if r.Price != nil && (*r.Price < 0 || *r.Price > validate.MaxPrice) {
+		return model.Book{}, errors.New("price must be between 0 and 99999999.99")
+	}
+	if r.PublishedYear != nil {
+		if err := validate.Year(*r.PublishedYear); err != nil {
+			return model.Book{}, fmt.Errorf("published_year %w", err)
+		}
+	}
+	if err := checkOptionalText("description", r.Description); err != nil {
+		return model.Book{}, err
 	}
 	return model.Book{
 		Title:         title,
@@ -125,7 +133,7 @@ func (r bookRequest) toBook() (model.Book, string) {
 		Description:   r.Description,
 		Status:        status,
 		Price:         r.Price,
-	}, ""
+	}, nil
 }
 
 func (h *BookHandler) bind(c *gin.Context) (model.Book, bool) {
@@ -134,9 +142,9 @@ func (h *BookHandler) bind(c *gin.Context) (model.Book, bool) {
 		validationError(c, "invalid request body")
 		return model.Book{}, false
 	}
-	book, problem := req.toBook()
-	if problem != "" {
-		validationError(c, problem)
+	book, err := req.toBook()
+	if err != nil {
+		validationError(c, err.Error())
 		return model.Book{}, false
 	}
 	return book, true
@@ -185,6 +193,10 @@ func (h *BookHandler) List(c *gin.Context) {
 		return
 	}
 	filter := repository.BookFilter{Category: c.Query("category"), Offset: window.Offset, Limit: window.Limit}
+	if err := validate.Text(filter.Category, 0); err != nil {
+		apierror.Write(c, http.StatusBadRequest, apierror.CodeValidation, "category "+err.Error())
+		return
+	}
 	if raw := c.Query("category_id"); raw != "" {
 		id, err := strconv.Atoi(raw)
 		if err != nil || id <= 0 {
@@ -229,8 +241,8 @@ func (h *BookHandler) Update(c *gin.Context) {
 	c.JSON(http.StatusOK, newBookResponse(updated))
 }
 
-// Delete handles DELETE /api/v1/books/{id}. Copies and author links are removed by
-// ON DELETE CASCADE.
+// Delete handles DELETE /api/v1/books/{id}. Copies, their finished loans and author
+// links are removed by ON DELETE CASCADE. A copy that is still on loan gives 409.
 func (h *BookHandler) Delete(c *gin.Context) {
 	id, ok := parseID(c.Param("id"))
 	if !ok {
@@ -238,7 +250,10 @@ func (h *BookHandler) Delete(c *gin.Context) {
 		return
 	}
 	if err := h.books.Delete(c.Request.Context(), id); err != nil {
-		writeRepoError(c, err, bookMessages)
+		writeRepoError(c, err, errorMessages{
+			NotFound: bookMessages.NotFound,
+			Conflict: "a copy of this book is on loan, return it before deleting the book",
+		})
 		return
 	}
 	c.Status(http.StatusNoContent)

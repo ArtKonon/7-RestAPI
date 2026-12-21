@@ -8,6 +8,7 @@ import (
 
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
+	"libratrack/internal/validate"
 )
 
 // CopyHandler serves /api/v1/books/{id}/copies and /api/v1/books/{id}/availability.
@@ -46,9 +47,9 @@ func (h *CopyHandler) Create(c *gin.Context) {
 		validationError(c, "invalid request body")
 		return
 	}
-	inventoryNo, ok := requiredString(req.InventoryNo)
-	if !ok {
-		validationError(c, "inventory_no is required")
+	inventoryNo, err := requiredText("inventory_no", req.InventoryNo, validate.MaxInventoryNoLength)
+	if err != nil {
+		validationError(c, err.Error())
 		return
 	}
 	status := model.CopyStatusAvailable
@@ -61,7 +62,7 @@ func (h *CopyHandler) Create(c *gin.Context) {
 	}
 
 	item := model.Copy{BookID: bookID, InventoryNo: inventoryNo, Status: status}
-	err := h.copies.Create(c.Request.Context(), &item)
+	err = h.copies.Create(c.Request.Context(), &item)
 	if errors.Is(err, repository.ErrInvalidReference) {
 		// The only reference of a copy is its book, which comes from the path: 404.
 		err = repository.ErrNotFound

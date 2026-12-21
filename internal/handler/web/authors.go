@@ -8,16 +8,14 @@ import (
 
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
+	"libratrack/internal/validate"
 	pages "libratrack/web/templates/pages"
 )
-
-// defaultAuthorBio is shown for authors without a biography.
-const defaultAuthorBio = "This author is present in the catalog and starts a new reading path with each new title."
 
 // AuthorsPage handles GET /authors?q=. Authors are collected from the books, so every
 // listed author has at least one book.
 func (h *Handler) AuthorsPage(w http.ResponseWriter, r *http.Request) {
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	query := searchQuery(r)
 	cards, err := h.authorCards(r)
 	if err != nil {
 		serverError(w, err)
@@ -67,9 +65,17 @@ func (h *Handler) UpdateAuthor(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "author name is required", http.StatusBadRequest)
 		return
 	}
+	if err := validate.Text(newName, validate.MaxNameLength); err != nil {
+		http.Error(w, "author name "+err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
 
 	var bio *string
 	if value := strings.TrimSpace(r.FormValue("bio")); value != "" {
+		if err := validate.Text(value, 0); err != nil {
+			http.Error(w, "bio "+err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
 		bio = &value
 	}
 	changed, err := h.repo.RenameAuthor(r.Context(), oldName, newName, bio)
@@ -122,9 +128,6 @@ func collectAuthorCards(books []model.Book) []pages.AuthorCard {
 	cards := make([]pages.AuthorCard, 0, len(order))
 	for _, name := range order {
 		card := byAuthor[name]
-		if card.Bio == "" {
-			card.Bio = defaultAuthorBio
-		}
 		sort.Slice(card.Books, func(i, j int) bool { return card.Books[i].Title < card.Books[j].Title })
 		cards = append(cards, *card)
 	}

@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"libratrack/internal/validate"
 )
 
 const (
@@ -96,4 +99,29 @@ func requiredString(value *string) (string, bool) {
 	}
 	trimmed := strings.TrimSpace(*value)
 	return trimmed, trimmed != ""
+}
+
+// requiredText returns the trimmed value of a required text field. The error names the
+// field: the value is missing, blank, too long (in characters) or cannot be stored.
+func requiredText(name string, value *string, maxLength int) (string, error) {
+	text, ok := requiredString(value)
+	if !ok {
+		return "", fmt.Errorf("%s is required", name)
+	}
+	if err := validate.Text(text, maxLength); err != nil {
+		return "", fmt.Errorf("%s %w", name, err)
+	}
+	return text, nil
+}
+
+// checkOptionalText returns an error that names the field when value is given and
+// cannot be stored. Optional texts have no length limit of their own.
+func checkOptionalText(name string, value *string) error {
+	if value == nil {
+		return nil
+	}
+	if err := validate.Text(*value, 0); err != nil {
+		return fmt.Errorf("%s %w", name, err)
+	}
+	return nil
 }
