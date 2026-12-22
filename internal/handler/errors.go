@@ -45,6 +45,10 @@ func invalidIDError(c *gin.Context) {
 	apierror.Write(c, http.StatusBadRequest, apierror.CodeInvalidID, "id must be an integer from 0 to 4294967295")
 }
 
+func invalidPaginationError(c *gin.Context) {
+	apierror.Write(c, http.StatusBadRequest, apierror.CodeInvalidPagination, "page and limit must be integers >= 1")
+}
+
 func fallback(value, def string) string {
 	if value == "" {
 		return def

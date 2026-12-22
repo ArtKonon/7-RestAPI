@@ -9,6 +9,7 @@ import (
 
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
+	"libratrack/internal/testdb"
 )
 
 // onBothStores runs test on the in-memory store and on PostgreSQL. Both start without
@@ -16,7 +17,7 @@ import (
 func onBothStores(t *testing.T, test func(t *testing.T, store repository.BookRepository)) {
 	t.Run("memory", func(t *testing.T) { test(t, repository.NewInMemoryBookRepository()) })
 	t.Run("postgres", func(t *testing.T) {
-		tx := newTx(t) // the demo data comes back with the rollback
+		tx := testdb.Tx(t) // the demo data comes back with the rollback
 		if err := tx.Exec("DELETE FROM books").Error; err != nil {
 			t.Fatalf("delete the demo books: %v", err)
 		}

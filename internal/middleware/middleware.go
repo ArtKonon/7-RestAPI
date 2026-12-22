@@ -13,10 +13,10 @@ import (
 	"libratrack/internal/apierror"
 )
 
-// Logger writes one line per request. Request bodies are never logged, so passwords
-// sent to login or registration cannot leak into the log.
+// Logger writes one line per request. It never logs bodies, which hold passwords, or
+// query strings, which hold searches and the emails of readers.
 func Logger() gin.HandlerFunc {
-	return gin.LoggerWithFormatter(func(param gin.LogFormatterParams) string {
+	return gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true, Formatter: func(param gin.LogFormatterParams) string {
 		return fmt.Sprintf("%s - [%s] \"%s %s %s %d %s \"%s\" %s\n",
 			param.ClientIP,
 			param.TimeStamp.Format(time.RFC3339),
@@ -28,7 +28,7 @@ func Logger() gin.HandlerFunc {
 			param.Request.UserAgent(),
 			param.ErrorMessage,
 		)
-	})
+	}})
 }
 
 // Recovery turns a panic into a 500 with the generic error envelope. The panic value

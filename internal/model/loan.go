@@ -14,3 +14,12 @@ type Loan struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 }
+
+// LoanDetails is a loan with what staff know it by: the number on the copy, the title of
+// the book and the email of the reader.
+type LoanDetails struct {
+	Loan
+	InventoryNo string `json:"inventory_no"`
+	BookTitle   string `json:"book_title"`
+	UserEmail   string `json:"user_email"`
+}

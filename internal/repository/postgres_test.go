@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,84 +13,8 @@ import (
 
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
+	"libratrack/internal/testdb"
 )
-
-// testDB is the PostgreSQL pool for the integration tests. It is nil when
-// TEST_DATABASE_URL is not set; those tests are then skipped.
-var testDB *gorm.DB
-
-func TestMain(m *testing.M) {
-	if url := os.Getenv("TEST_DATABASE_URL"); url != "" {
-		// The schema comes from the SQL migrations, exactly as in production.
-		if err := repository.RunMigrations(url, "../../migrations"); err != nil {
-			fmt.Fprintf(os.Stderr, "run migrations: %v\n", err)
-			os.Exit(1)
-		}
-		db, err := repository.NewDB(url, "warn")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "connect to the test database: %v\n", err)
-			os.Exit(1)
-		}
-		testDB = db
-	}
-	os.Exit(m.Run())
-}
-
-// newTx returns a transaction that is rolled back when the test ends, so tests do
-// not see each other's rows and leave nothing behind. The repositories run their own
-// transactions as savepoints inside it.
-func newTx(t *testing.T) *gorm.DB {
-	t.Helper()
-	if testDB == nil {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	tx := testDB.Begin()
-	if tx.Error != nil {
-		t.Fatalf("begin transaction: %v", tx.Error)
-	}
-	t.Cleanup(func() { tx.Rollback() })
-	return tx
-}
-
-// newSchema returns a pool on a new schema with its own empty tables, for tests that
-// need parallel transactions or a known number of rows. The schema is dropped when the
-// test ends.
-func newSchema(t *testing.T) *gorm.DB {
-	t.Helper()
-	if testDB == nil {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	schema := "repo_test_" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	if err := testDB.Exec("CREATE SCHEMA " + schema).Error; err != nil {
-		t.Fatalf("create schema: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := testDB.Exec("DROP SCHEMA " + schema + " CASCADE").Error; err != nil {
-			t.Errorf("drop schema: %v", err)
-		}
-	})
-
-	address, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
-	if err != nil {
-		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
-	}
-	query := address.Query()
-	query.Set("search_path", schema)
-	address.RawQuery = query.Encode()
-	if err := repository.RunMigrations(address.String(), "../../migrations"); err != nil {
-		t.Fatalf("run migrations: %v", err)
-	}
-	db, err := repository.NewDB(address.String(), "warn")
-	if err != nil {
-		t.Fatalf("connect to the new schema: %v", err)
-	}
-	t.Cleanup(func() {
-		if pool, err := db.DB(); err == nil {
-			_ = pool.Close()
-		}
-	})
-	return db
-}
 
 // attempt runs a call that may fail inside a savepoint. PostgreSQL aborts the whole
 // transaction after a failed statement; rolling back to the savepoint keeps it usable.
@@ -160,7 +82,7 @@ func mustUser(t *testing.T, tx *gorm.DB, email string) model.User {
 func ref(id int) model.Author { return model.Author{ID: id} }
 
 func TestPostgresBookRepository_CreateWithRelations(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	books := repository.NewGormBookRepository(tx)
 	category := mustCategory(t, tx, "Repo Test Programming")
@@ -198,7 +120,7 @@ func TestPostgresBookRepository_CreateWithRelations(t *testing.T) {
 }
 
 func TestPostgresBookRepository_ResolvesNamesAndKeepsBio(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	books := repository.NewGormBookRepository(tx)
 	bio := "Wrote about Arrakis."
@@ -238,7 +160,7 @@ func TestPostgresBookRepository_ResolvesNamesAndKeepsBio(t *testing.T) {
 }
 
 func TestPostgresBookRepository_CreateErrors(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	books := repository.NewGormBookRepository(tx)
 	category := mustCategory(t, tx, "Repo Test Errors")
@@ -301,7 +223,7 @@ func TestPostgresBookRepository_CreateErrors(t *testing.T) {
 }
 
 func TestPostgresBookRepository_UpdateReplacesFieldsAndAuthors(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	books := repository.NewGormBookRepository(tx)
 	category := mustCategory(t, tx, "Repo Test Update")
@@ -342,7 +264,7 @@ func TestPostgresBookRepository_UpdateReplacesFieldsAndAuthors(t *testing.T) {
 }
 
 func TestPostgresBookRepository_DeleteCascades(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	books := repository.NewGormBookRepository(tx)
 	copies := repository.NewCopyRepository(tx)
@@ -381,7 +303,7 @@ func TestPostgresBookRepository_DeleteCascades(t *testing.T) {
 // A copy in a reader's hands must stay on record: its book cannot be deleted. When all
 // copies are back, the book goes together with its loan history.
 func TestPostgresBookRepository_DeleteKeepsActiveLoans(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	books := repository.NewGormBookRepository(tx)
 	loans := repository.NewLoanRepository(tx)
@@ -431,7 +353,7 @@ func TestPostgresBookRepository_DeleteKeepsActiveLoans(t *testing.T) {
 }
 
 func TestPostgresBookRepository_ListFiltersAndPages(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	books := repository.NewGormBookRepository(tx)
 	category := mustCategory(t, tx, "Repo Test List")
@@ -475,7 +397,7 @@ func TestPostgresBookRepository_ListFiltersAndPages(t *testing.T) {
 }
 
 func TestPostgresCategoryRepository(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	categories := repository.NewCategoryRepository(tx)
 	category := mustCategory(t, tx, "Repo Test Category")
@@ -501,7 +423,7 @@ func TestPostgresCategoryRepository(t *testing.T) {
 }
 
 func TestPostgresAuthorRepository(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	authors := repository.NewAuthorRepository(tx)
 	blank := "   "
@@ -524,7 +446,7 @@ func TestPostgresAuthorRepository(t *testing.T) {
 }
 
 func TestPostgresCopyRepository_CreateListAvailability(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	books := repository.NewGormBookRepository(tx)
 	copies := repository.NewCopyRepository(tx)
@@ -580,7 +502,7 @@ func TestPostgresCopyRepository_CreateListAvailability(t *testing.T) {
 // Handlers check their input first. When a value still does not fit, the repositories
 // must call it invalid instead of returning a raw driver error, which becomes a 500.
 func TestPostgresRejectsValuesThatDoNotFit(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	books := repository.NewGormBookRepository(tx)
 	categories := repository.NewCategoryRepository(tx)
@@ -622,7 +544,7 @@ func TestPostgresRejectsValuesThatDoNotFit(t *testing.T) {
 }
 
 func TestPostgresUserRepository(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	users := repository.NewUserRepository(tx)
 	user := mustUser(t, tx, "repo-test-user@example.com")
@@ -659,7 +581,7 @@ func TestPostgresUserRepository(t *testing.T) {
 }
 
 func TestPostgresUserRepository_KeepsTheLastAdmin(t *testing.T) {
-	db := newSchema(t)
+	db := testdb.Schema(t)
 	ctx := context.Background()
 	users := repository.NewUserRepository(db)
 	first, second := mustUser(t, db, "first@example.com"), mustUser(t, db, "second@example.com")
@@ -686,7 +608,7 @@ func TestPostgresUserRepository_KeepsTheLastAdmin(t *testing.T) {
 
 // Two admins who demote each other at the same moment must not both succeed.
 func TestPostgresUserRepository_ParallelDemotionsKeepAnAdmin(t *testing.T) {
-	db := newSchema(t)
+	db := testdb.Schema(t)
 	ctx := context.Background()
 	users := repository.NewUserRepository(db)
 	pair := []model.User{mustUser(t, db, "first@example.com"), mustUser(t, db, "second@example.com")}
@@ -723,7 +645,7 @@ func TestPostgresUserRepository_ParallelDemotionsKeepAnAdmin(t *testing.T) {
 }
 
 func TestPostgresLoanRepository(t *testing.T) {
-	tx := newTx(t)
+	tx := testdb.Tx(t)
 	ctx := context.Background()
 	loans := repository.NewLoanRepository(tx)
 	books := repository.NewGormBookRepository(tx)
@@ -780,5 +702,76 @@ func TestPostgresLoanRepository(t *testing.T) {
 	// A returned copy can be lent again.
 	if _, err := loans.Create(ctx, item.ID, user.ID, due); err != nil {
 		t.Fatalf("lend the returned copy again: %v", err)
+	}
+}
+
+func TestPostgresLoanRepository_List(t *testing.T) {
+	db := testdb.Schema(t)
+	ctx := context.Background()
+	loans := repository.NewLoanRepository(db)
+	books := repository.NewGormBookRepository(db)
+	category := mustCategory(t, db, "Loan List")
+	author := mustAuthor(t, db, "Loan List Author", nil)
+	first := mustBook(t, books, "loan-list-1", category.ID, ref(author.ID))
+	second := mustBook(t, books, "loan-list-2", category.ID, ref(author.ID))
+	one := mustCopy(t, db, first.ID, "LIST-1", model.CopyStatusAvailable)
+	two := mustCopy(t, db, second.ID, "LIST-2", model.CopyStatusAvailable)
+	ann, bob := mustUser(t, db, "ann@example.com"), mustUser(t, db, "bob@example.com")
+	lend := func(item model.Copy, user model.User) int {
+		t.Helper()
+		loan, err := loans.Create(ctx, item.ID, user.ID, time.Now().Add(24*time.Hour))
+		if err != nil {
+			t.Fatalf("lend %s to %s: %v", item.InventoryNo, user.Email, err)
+		}
+		return loan.ID
+	}
+	finished := lend(one, ann)
+	if _, err := loans.Return(ctx, finished); err != nil {
+		t.Fatalf("return the first loan: %v", err)
+	}
+	ofBob, ofAnn := lend(one, bob), lend(two, ann)
+
+	yes, no := true, false
+	tests := []struct {
+		name   string
+		filter repository.LoanFilter
+		want   []int
+	}{
+		{name: "all, in id order", want: []int{finished, ofBob, ofAnn}},
+		{name: "active", filter: repository.LoanFilter{Active: &yes}, want: []int{ofBob, ofAnn}},
+		{name: "returned", filter: repository.LoanFilter{Active: &no}, want: []int{finished}},
+		{name: "history of a copy", filter: repository.LoanFilter{InventoryNo: "LIST-1"}, want: []int{finished, ofBob}},
+		{name: "who has the copy", filter: repository.LoanFilter{InventoryNo: "LIST-1", Active: &yes}, want: []int{ofBob}},
+		{name: "loans of a reader", filter: repository.LoanFilter{UserEmail: "ann@example.com"}, want: []int{finished, ofAnn}},
+		{name: "part of a number", filter: repository.LoanFilter{InventoryNo: "LIST-"}, want: []int{}},
+		{name: "unknown reader", filter: repository.LoanFilter{UserEmail: "eve@example.com"}, want: []int{}},
+		{name: "second page", filter: repository.LoanFilter{Offset: 1, Limit: 1}, want: []int{ofBob}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := loans.List(ctx, tt.filter)
+			if err != nil || got == nil {
+				t.Fatalf("List = %v, %v; want a list, not nil", got, err)
+			}
+			ids := make([]int, 0, len(got))
+			for _, loan := range got {
+				ids = append(ids, loan.ID)
+			}
+			if !slices.Equal(ids, tt.want) {
+				t.Fatalf("loans %v, want %v", ids, tt.want)
+			}
+		})
+	}
+
+	got, err := loans.List(ctx, repository.LoanFilter{InventoryNo: "LIST-2"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("List = %+v, %v; want one loan", got, err)
+	}
+	loan := got[0]
+	if loan.InventoryNo != "LIST-2" || loan.BookTitle != second.Title || loan.UserEmail != "ann@example.com" {
+		t.Fatalf("details are %q, %q, %q", loan.InventoryNo, loan.BookTitle, loan.UserEmail)
+	}
+	if loan.CopyID != two.ID || loan.UserID != ann.ID || loan.LoanedAt.IsZero() || loan.DueAt.IsZero() || loan.ReturnedAt != nil {
+		t.Fatalf("the loan itself is incomplete: %+v", loan.Loan)
 	}
 }

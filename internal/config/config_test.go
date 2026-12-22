@@ -61,18 +61,6 @@ func TestLoad_ReadsValues(t *testing.T) {
 	}
 }
 
-func TestLoad_UnknownGinModeFallsBackToRelease(t *testing.T) {
-	setEnv(t, map[string]string{"JWT_SECRET": validSecret, "GIN_MODE": "production"})
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.GinMode != "release" {
-		t.Fatalf("GinMode = %q, want release (gin.SetMode panics on unknown modes)", cfg.GinMode)
-	}
-}
-
 func TestLoad_RejectsUnsafeSettings(t *testing.T) {
 	tests := []struct {
 		name string
@@ -95,6 +83,16 @@ func TestLoad_RejectsUnsafeSettings(t *testing.T) {
 			name: "proxy that is not an address",
 			env:  map[string]string{"JWT_SECRET": validSecret, "TRUSTED_PROXIES": "10.0.0.1,proxy.local"},
 			want: `"proxy.local" is not an IP address or CIDR`,
+		},
+		{
+			name: "unknown log level",
+			env:  map[string]string{"JWT_SECRET": validSecret, "DB_LOG_LEVEL": "debug"},
+			want: `DB_LOG_LEVEL must be one of silent, error, warn, info; got "debug"`,
+		},
+		{
+			name: "unknown gin mode",
+			env:  map[string]string{"JWT_SECRET": validSecret, "GIN_MODE": "production"},
+			want: `GIN_MODE must be one of debug, test, release; got "production"`,
 		},
 	}
 	for _, tt := range tests {

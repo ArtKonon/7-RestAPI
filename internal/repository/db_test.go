@@ -25,8 +25,10 @@ func TestSQLLogHidesValues(t *testing.T) {
 
 	db.Create(&model.User{Email: email, PasswordHash: hash, Role: model.RoleReader})
 	db.Where("email = ?", email).First(&model.User{})
+	var found bool // Scan writes to the log in its own way
+	db.Raw("SELECT EXISTS (SELECT 1 FROM users WHERE email = ?)", email).Scan(&found)
 
-	for _, want := range []string{`INSERT INTO "users"`, `SELECT * FROM "users"`} {
+	for _, want := range []string{`INSERT INTO "users"`, `SELECT * FROM "users"`, `SELECT EXISTS`} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("the log must contain %s, got: %s", want, out.String())
 		}

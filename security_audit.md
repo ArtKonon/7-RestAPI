@@ -4,7 +4,7 @@ Scope: the server started with `go run ./cmd/api` (`app.NewRouterWithDB`): the J
 API, the web UI, configuration and the database layer. The in-memory course router
 (`app.NewRouter`) has no accounts and is out of scope.
 
-Date: 2026-12-22. Code: the changes after commit `3d453eb`. The access rules are in
+Date: 2026-12-22. Code: the changes after commit `7b2d590`. The access rules are in
 [security_design.txt](security_design.txt).
 
 Status values: **Fixed** (the code closes the issue, and a test checks it where a test
@@ -69,14 +69,15 @@ trade-off, kept on purpose).
   `RequireRole(librarian, admin)` when `REQUIRE_AUTH_FOR_WRITES` is `true`, which is the
   default. The web forms use the same rule through `RequireEditor`. `false` is meant
   only for demos and the course smoke test; the server logs a warning.
-- Tests: `TestProtectedWebRoutesSendAnonymousVisitorsToSignIn`, `TestRequireEditor`,
+- Tests: `TestPostgresAPI_Access` (every API route for every role, with the protection on
+  and off), `TestProtectedWebRoutesSendAnonymousVisitorsToSignIn`, `TestRequireEditor`,
   `TestBooksPageShowsEditActionsOnlyToEditors`, `TestLoad_Defaults`.
 
 ### 3. No role checks (RBAC)
 - Severity: High. Status: Fixed.
 - Fix: `AuthMiddleware` validates the bearer token and runs before `RequireRole`, which
   answers `401` without a valid token and `403` for a role that is not allowed.
-- Tests: `TestAuthMiddleware`, `TestRequireRoleTable`.
+- Tests: `TestAuthMiddleware`, `TestRequireRoleTable`, `TestPostgresAPI_Access`.
 
 ### 4. SQL injection in the role update
 - Severity: High. Status: Fixed.
@@ -198,7 +199,8 @@ trade-off, kept on purpose).
   The role in the token is now only information for the client. The web UI already
   worked this way.
 - Tests: `TestAuthMiddleware` (cases "role comes from the database", "removed
-  account", "database failure"), `TestRoleIsReadOnEveryRequest` (web).
+  account", "database failure"), `TestPostgresAPI_RoleChange`,
+  `TestRoleIsReadOnEveryRequest` (web).
 
 ### 20. No security headers
 - Severity: Medium. Status: Fixed.
@@ -233,11 +235,16 @@ trade-off, kept on purpose).
 - Finding: GORM wrote every query with its values, so the log held the email of each
   sign-in and the bcrypt hash of each new account. The levels `warn` and `error` did
   not help: a registration with a taken email logged the failed `INSERT` with the hash.
-- Fix: the log shows `$1` instead of the values on every level
+- Fix: the log shows a placeholder instead of each value on every level
   (`ParameterizedQueries` in `internal/repository/db.go`).
+- The first fix did not cover queries that GORM runs through `Scan`: they log through a
+  recorder with a filter of its own. These queries held only ids and limits. The gap was
+  found and closed on 2026-12-22, before the loan list with its email filter used `Scan`.
+- The request log held the query string, so also the text of every search. It is left out
+  since 2026-12-22, because the email filter of the loan list is a part of it.
 - Logs written before the fix still hold these values. Recreate the container or delete
   the old log files.
-- Tests: `TestSQLLogHidesValues`.
+- Tests: `TestSQLLogHidesValues`, `TestLoggerOmitsTheQueryString`.
 
 ### 26. Deleting a book erased active loans
 - Severity: Medium. Status: Fixed (2026-12-22).

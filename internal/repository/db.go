@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,12 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
+
+// Scan logs its query through a recorder of GORM, which has a filter of its own and
+// ignores ParameterizedQueries (see gormConfig).
+func init() {
+	logger.RecorderParamsFilter = func(_ context.Context, sql string, _ ...any) (string, []any) { return sql, nil }
+}
 
 // NewDB opens a PostgreSQL connection pool. logLevel is one of silent, error, warn and
 // info; info logs every SQL query, without the values in it.

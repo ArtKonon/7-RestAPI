@@ -189,7 +189,7 @@ func (h *BookHandler) Get(c *gin.Context) {
 func (h *BookHandler) List(c *gin.Context) {
 	window, ok := parsePagination(c)
 	if !ok {
-		apierror.Write(c, http.StatusBadRequest, apierror.CodeInvalidPagination, "page and limit must be integers >= 1")
+		invalidPaginationError(c)
 		return
 	}
 	filter := repository.BookFilter{Category: c.Query("category"), Offset: window.Offset, Limit: window.Limit}

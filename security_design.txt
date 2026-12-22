@@ -7,7 +7,8 @@ Roles
 - visitor (no account): reads the catalog.
 - reader: a visitor's rights plus own loans. Every new account is a reader.
 - librarian: changes the catalog (books, copies, categories, authors), lends and
-  takes back copies.
+  takes back copies, sees all loans with the emails of the readers. A librarian lends
+  by email and has no access to the list of accounts.
 - admin: a librarian's rights plus the list of accounts and role changes.
 - The first admin comes from ADMIN_EMAIL (and ADMIN_PASSWORD) at startup. An existing
   account gets the role only if ADMIN_PASSWORD is its password; otherwise the server
@@ -32,11 +33,15 @@ Any signed-in account
 - GET  /me/loans
 
 Librarian or admin (always)
+- GET  /loans
 - POST /loans, /loans/{id}/return
 
 Admin only
 - GET  /users
 - PUT  /users/{id}/role
+
+A test calls every API route as a visitor, a reader, a librarian and an admin and
+compares the answers with this matrix. A route that is not in its table fails the test.
 
 Web access matrix
 Public
@@ -134,11 +139,14 @@ Secrets and configuration
   otherwise. It signs API tokens and web sessions.
 - Secrets come only from the environment; .env is ignored by git, .env.example holds
   no secret values.
+- An unknown value of REQUIRE_AUTH_FOR_WRITES, TRUSTED_PROXIES, DB_LOG_LEVEL or GIN_MODE
+  stops the server, so a typo never changes a protection or a log level silently.
 
 Logging and errors
 - The request log holds method, path, status, latency, client address and user agent.
-  Request bodies, and so passwords, are never logged.
-- The SQL log shows the queries with $1 instead of the values, so it holds no emails
-  and no password hashes.
+  Request bodies, and so passwords, are never logged. Query strings are not logged
+  either: they hold searches and the email filter of the loan list.
+- The SQL log shows the queries without the values, so it holds no emails and no
+  password hashes.
 - A panic gives a generic 500; the details go only to the log.
 - Errors use one JSON envelope and never contain driver messages or stack traces.

@@ -82,7 +82,7 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	registrationLimiter := ratelimit.NewRegistrationLimiter()
 	authHandler := handler.NewAuthHandler(users, loginLimiter, registrationLimiter)
 	userHandler := handler.NewUserHandler(users)
-	loanHandler := handler.NewLoanHandler(repository.NewLoanRepository(db))
+	loanHandler := handler.NewLoanHandler(repository.NewLoanRepository(db), users)
 
 	// authenticated reads the account of the token, so roles come from the database.
 	authenticated := middleware.AuthMiddleware(users)
@@ -122,6 +122,7 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 
 	// Librarian or admin.
 	staff := api.Group("", staffOnly...)
+	staff.GET("/loans", loanHandler.List)
 	staff.POST("/loans", loanHandler.Create)
 	staff.POST("/loans/:id/return", loanHandler.Return)
 

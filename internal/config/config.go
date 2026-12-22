@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -44,24 +45,23 @@ type Config struct {
 // Load reads the configuration from the environment, applies defaults and rejects
 // settings the server cannot run safely with.
 func Load() (Config, error) {
+	logLevel, logLevelErr := getchoice("DB_LOG_LEVEL", "info", "silent", "error", "warn", "info")
+	ginMode, ginModeErr := getchoice("GIN_MODE", "release", "debug", "test", "release")
+	requireAuth, requireAuthErr := getbool("REQUIRE_AUTH_FOR_WRITES", true)
 	cfg := Config{
-		Port:           getenv("PORT", "8080"),
-		DatabaseURL:    getenv("DATABASE_URL", DefaultDatabaseURL),
-		MigrationsPath: getenv("MIGRATIONS_PATH", "migrations"),
-		DBLogLevel:     strings.ToLower(getenv("DB_LOG_LEVEL", "info")),
-		JWTSecret:      os.Getenv("JWT_SECRET"),
-		GinMode:        ginMode(os.Getenv("GIN_MODE")),
-		AdminEmail:     strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
-		AdminPassword:  os.Getenv("ADMIN_PASSWORD"),
-		TrustedProxies: getlist("TRUSTED_PROXIES"),
+		Port:                 getenv("PORT", "8080"),
+		DatabaseURL:          getenv("DATABASE_URL", DefaultDatabaseURL),
+		MigrationsPath:       getenv("MIGRATIONS_PATH", "migrations"),
+		DBLogLevel:           logLevel,
+		JWTSecret:            os.Getenv("JWT_SECRET"),
+		RequireAuthForWrites: requireAuth,
+		GinMode:              ginMode,
+		AdminEmail:           strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
+		AdminPassword:        os.Getenv("ADMIN_PASSWORD"),
+		TrustedProxies:       getlist("TRUSTED_PROXIES"),
 	}
 
-	var problems []error
-	requireAuth, err := getbool("REQUIRE_AUTH_FOR_WRITES", true)
-	if err != nil {
-		problems = append(problems, err)
-	}
-	cfg.RequireAuthForWrites = requireAuth
+	problems := []error{logLevelErr, ginModeErr, requireAuthErr} // errors.Join drops nil
 
 	switch {
 	case cfg.JWTSecret == "":
@@ -116,12 +116,13 @@ func getbool(key string, fallback bool) (bool, error) {
 	return value, nil
 }
 
-// ginMode returns a mode gin.SetMode accepts (it panics on unknown values).
-func ginMode(raw string) string {
-	switch mode := strings.ToLower(strings.TrimSpace(raw)); mode {
-	case "debug", "test", "release":
-		return mode
-	default:
-		return "release"
+// getchoice returns fallback for an unset variable and an error for a value that is not
+// in allowed, whatever the case of its letters.
+func getchoice(key, fallback string, allowed ...string) (string, error) {
+	raw := getenv(key, fallback)
+	value := strings.ToLower(raw)
+	if !slices.Contains(allowed, value) {
+		return fallback, fmt.Errorf("%s must be one of %s; got %q", key, strings.Join(allowed, ", "), raw)
 	}
+	return value, nil
 }

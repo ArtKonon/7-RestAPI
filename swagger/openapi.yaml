@@ -431,10 +431,48 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
 
   /api/v1/loans:
+    get:
+      operationId: listLoans
+      tags: [loans]
+      summary: List loans ordered by id (librarian or admin)
+      description: |
+        The filters can be combined. `active=true&inventory_no=INV-100` shows who has a
+        copy and gives the id for `POST /api/v1/loans/{id}/return`. A filter without a
+        value is an error, so a lost inventory number never selects other loans.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Limit"
+        - name: active
+          in: query
+          description: "`true`: only copies that are not returned; `false`: only finished loans."
+          schema: { type: boolean }
+        - name: inventory_no
+          in: query
+          description: Only loans of the copy with exactly this inventory number.
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - name: user_email
+          in: query
+          description: Only loans of the reader with this email (case does not matter).
+          schema: { type: string, format: email, maxLength: 255 }
+      responses:
+        "200":
+          description: A page of loans; a page beyond the data is `[]`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/LoanDetails" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
     post:
       operationId: createLoan
       tags: [loans]
-      summary: Lend a copy to a user (librarian or admin)
+      summary: Lend a copy to a reader (librarian or admin)
+      description: |
+        `user_email` names the reader, so a librarian needs no access to the list of
+        accounts. A client that knows the id can send `user_id` instead, but not both.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -587,7 +625,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Unprocessable:
-      description: Invalid body (`validation_error`) or an unknown referenced id (`invalid_reference`).
+      description: Invalid body (`validation_error`) or an unknown referenced id or email (`invalid_reference`).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -739,11 +777,16 @@ components:
 
     LoanCreate:
       type: object
-      required: [copy_id, user_id]
+      required: [copy_id]
+      oneOf:
+        - required: [user_email]
+        - required: [user_id]
       properties:
         copy_id: { type: integer, minimum: 1 }
+        user_email: { type: string, format: email, maxLength: 255 }
         user_id: { type: integer, minimum: 1 }
         due_days: { type: integer, minimum: 1, maximum: 90, default: 14 }
+      example: { copy_id: 1, user_email: reader@example.com, due_days: 14 }
 
     Loan:
       type: object
@@ -756,3 +799,12 @@ components:
         returned_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+
+    LoanDetails:
+      allOf:
+        - $ref: "#/components/schemas/Loan"
+        - type: object
+          properties:
+            inventory_no: { type: string }
+            book_title: { type: string }
+            user_email: { type: string, format: email }

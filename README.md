@@ -15,8 +15,8 @@ how the two fit together.
   copies and their availability; categories; authors.
 - **Accounts and roles:** `reader`, `librarian`, `admin`. JWT bearer tokens for the
   API, a session cookie for the web UI.
-- **Loans:** librarians lend and take back copies; readers see their own loans. A book
-  with a copy on loan cannot be deleted.
+- **Loans (API):** librarians lend a copy to a reader by email, see who has it and take
+  it back; readers see their own loans. A book with a copy on loan cannot be deleted.
 - **Web UI:** book and author lists with live search, 50 rows per page; create, edit
   and delete books, edit authors, sign in, create an account.
 - **API reference:** OpenAPI 3 specification with Swagger UI at `/swagger/index.html`.
@@ -76,7 +76,8 @@ curl -s localhost:8080/api/v1/books -H "Authorization: Bearer $TOKEN" \
 | `GIN_MODE` | `release` | `debug`, `test` or `release`. |
 
 An invalid value stops the server with a clear message, for example a short
-`JWT_SECRET` or a `TRUSTED_PROXIES` entry that is not an IP or CIDR.
+`JWT_SECRET`, an unknown `DB_LOG_LEVEL` or a `TRUSTED_PROXIES` entry that is not an IP
+or CIDR.
 
 ## Accounts and roles
 
@@ -84,7 +85,7 @@ An invalid value stops the server with a clear message, for example a short
 |---|---|
 | visitor, no account | read the catalog |
 | `reader` | read the catalog and see own loans (`GET /api/v1/me/loans`) |
-| `librarian` | also change the catalog, lend and take back copies |
+| `librarian` | also change the catalog, lend and take back copies, see all loans |
 | `admin` | also list accounts and change roles |
 
 - Anyone can create a reader account: the web page `/register` or
@@ -111,7 +112,7 @@ The full reference is the Swagger UI at `/swagger/index.html`; its source is
 | | `POST /api/v1/categories`, `POST /api/v1/authors` | librarian, admin |
 | Accounts | `POST /api/v1/auth/register`, `POST /api/v1/auth/login` | public |
 | Loans | `GET /api/v1/me/loans` | any account |
-| | `POST /api/v1/loans`, `POST /api/v1/loans/{id}/return` | librarian, admin |
+| | `GET /api/v1/loans`, `POST /api/v1/loans`, `POST /api/v1/loans/{id}/return` | librarian, admin |
 | Users | `GET /api/v1/users`, `PUT /api/v1/users/{id}/role` | admin |
 
 Common rules:
@@ -119,11 +120,27 @@ Common rules:
 - Every response except `204` is JSON. Errors use one envelope:
   `{"error":{"code":"not_found","message":"book not found"}}`.
 - A path id is an integer from 0 to 4294967295; anything else gives `400 invalid_id`.
-- Lists are ordered by id. `page` starts at 1; `limit` is 10 by default and at most 100.
+- Lists are ordered by id. `GET /api/v1/books` and `GET /api/v1/loans` have pages: `page`
+  starts at 1, `limit` is 10 by default and at most 100. The other lists are complete.
 - Texts are limited to the size of their columns: 255 characters for titles, names and
   emails, 64 for an ISBN, 100 for an inventory number. A longer text gives `422`.
 - An unknown route gives a JSON `404`, an unsupported method a JSON `405`.
 - Too many failed sign-ins or registrations give `429` with `Retry-After`.
+
+A librarian lends a copy and takes it back (`TOKEN` as in [Quick start](#quick-start); the
+ids and numbers are from the demo data):
+
+```sh
+API=localhost:8080/api/v1; AUTH="Authorization: Bearer $TOKEN"
+
+curl -s $API/books/1/copies | jq '.[] | {id, inventory_no}'
+curl -s $API/loans -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"copy_id":1,"user_email":"reader@example.com","due_days":14}'
+
+# The number on the copy tells who has it and gives the id of the loan.
+curl -s "$API/loans?active=true&inventory_no=INV-19" -H "$AUTH" | jq '.[] | {id, user_email}'
+curl -s -X POST $API/loans/1/return -H "$AUTH"
+```
 
 ## Development
 
@@ -143,7 +160,7 @@ server reads the environment only.
 go test -race ./...           # unit tests, no database needed
 gofmt -l . && go vet ./...
 
-# Repository tests on PostgreSQL: use a separate database.
+# Tests of the repositories and the API on PostgreSQL: use a separate database.
 docker exec libratrack-postgres createdb -U libratrack libratrack_test
 TEST_DATABASE_URL='postgres://libratrack:libratrack@localhost:5432/libratrack_test?sslmode=disable' \
   go test -race ./...
@@ -156,8 +173,10 @@ TEST_DATABASE_URL='postgres://libratrack:libratrack@localhost:5432/libratrack_te
   `.down.sql`; never edit a migration that is already applied. The server applies new
   migrations at startup; the CLI works too:
   `migrate -path migrations -database "$DATABASE_URL" up`.
-- **Database tests** run each test in a transaction that is rolled back, so they
-  leave no data behind.
+- **Database tests** use `internal/testdb`: each test runs in a transaction that is
+  rolled back or in a schema of its own that is dropped, so nothing is left behind. A
+  new API route must be added to the access table in `internal/app/postgres_test.go`;
+  the test fails until it is there.
 
 Project layout:
 
@@ -173,6 +192,7 @@ internal/validate/    limits of user input: text length, characters, years
 internal/config/      settings from the environment
 internal/model/       data types and request DTOs
 internal/apierror/    the JSON error envelope
+internal/testdb/      PostgreSQL for tests: a transaction or a schema for each test
 web/                  templ templates and static files (htmx, CSS, form messages)
 swagger/              OpenAPI specification and Swagger UI
 migrations/           SQL schema and demo data
@@ -246,8 +266,12 @@ it is not part of the product.
   user. Templates, static files and Swagger UI are embedded in the binary, so the
   image holds only the binary and `migrations/`.
 - **Errors.** Database errors become `404`, `409` or `422`; a panic becomes a generic
-  `500`, and the details go only to the log. The SQL log holds no values, because they
-  include emails and password hashes.
+  `500`, and the details go only to the log.
+- **Personal data in logs.** The SQL log holds no values, because they include emails and
+  password hashes. The request log leaves out the query string: it holds searches and,
+  for the loan list, the email of a reader.
+- **Loan list.** A filter without a value gives `400`, not all loans: a script that lost
+  the inventory number must not take back another copy.
 - **One forced change to an official file.** The theme 8 check needs the module name
   `libratrack`, while the course template uses `homework`. So
   `internal/app/helpers_test.go` imports `libratrack/internal/app`. This is the only
@@ -268,7 +292,7 @@ it is not part of the product.
 - A token stays valid until it expires: sign-out only deletes the browser cookie.
   A role change or a removed account takes effect at once, but there is no way yet
   to end one session or to change a password.
-- There is no web page for account administration; roles change through the API.
+- Loans and account administration have no web pages; they work through the API.
 - The book form takes the names of the authors. If two authors have the same name, a
   new book gets the one that was added first; the API takes author ids.
 - Price is a `NUMERIC(10,2)` column but a `float64` in Go, rounded to cents.
