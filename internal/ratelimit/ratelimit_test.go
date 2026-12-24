@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -151,6 +152,21 @@ func TestLoginLimiter(t *testing.T) {
 	}
 	if ok, _ := l.Allow("10.0.0.3", "fresh@example.com"); ok {
 		t.Fatal("an address that tried many accounts must be blocked for every account")
+	}
+}
+
+// Behind NAT, and in Docker Desktop, all people have one address. Typing errors of a
+// class must not lock everybody out.
+func TestLoginLimiterLeavesRoomForASharedAddress(t *testing.T) {
+	l := NewLoginLimiter()
+	for i := 0; i < 30; i++ {
+		email := fmt.Sprintf("student%d@example.com", i)
+		for try := 0; try < 2; try++ {
+			if ok, wait := l.Allow("10.0.0.1", email); !ok {
+				t.Fatalf("%s is refused for %v after errors of others", email, wait)
+			}
+			l.Failed("10.0.0.1", email)
+		}
 	}
 }
 

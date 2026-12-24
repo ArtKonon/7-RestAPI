@@ -66,6 +66,16 @@ func TestRouterBasics(t *testing.T) {
 	}
 }
 
+// Swagger UI can keep the token in localStorage. On a shared computer the next person
+// would find it there.
+func TestSwaggerDoesNotKeepTheToken(t *testing.T) {
+	res := httptest.NewRecorder()
+	app.NewRouter().ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/swagger/init.js", nil))
+	if strings.Contains(res.Body.String(), "persistAuthorization") {
+		t.Fatalf("Swagger UI must forget the token when the page is closed: %s", res.Body.String())
+	}
+}
+
 func TestWebFormsRejectCrossSiteRequests(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -285,7 +285,7 @@ func TestAuthorsWithOneNameStaySeparate(t *testing.T) {
 
 	// The book of the second John Smith gets a co-author. The form knows only names, and
 	// a lookup by name would find the first John Smith.
-	res := submitForm(h.UpdateBook, "/books/2", 2, bookForm("Odes", "2", "John Smith, Jane Doe"))
+	res := submitForm(h.UpdateBook, "/books/2", 2, bookForm("Odes", "2", "John Smith\r\nJane Doe"))
 	if res.Code != http.StatusSeeOther {
 		t.Fatalf("add a co-author: status %d, want 303", res.Code)
 	}

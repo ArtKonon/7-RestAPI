@@ -183,7 +183,7 @@ func parseBookForm(r *http.Request) partials.BookForm {
 	form := partials.BookForm{
 		Title:    strings.TrimSpace(r.FormValue("title")),
 		ISBN:     strings.TrimSpace(r.FormValue("isbn")),
-		Author:   strings.Join(splitAuthors(r.FormValue("author")), ", "),
+		Author:   strings.Join(splitAuthors(r.FormValue("author")), "\n"),
 		Category: strings.TrimSpace(r.FormValue("category")),
 		Price:    strings.TrimSpace(r.FormValue("price")),
 	}
@@ -256,7 +256,7 @@ func applyBookForm(book *model.Book, form partials.BookForm) {
 		book.CategoryID = 0
 		book.Category = model.Category{Name: form.Category}
 	}
-	if form.Author != book.AuthorNames() {
+	if form.Author != authorLines(*book) {
 		book.Authors = replaceAuthors(book.Authors, splitAuthors(form.Author))
 	}
 }
@@ -280,7 +280,7 @@ func toBookForm(book model.Book) partials.BookForm {
 		ID:       book.ID,
 		Title:    book.Title,
 		ISBN:     book.ISBN,
-		Author:   book.AuthorNames(),
+		Author:   authorLines(book),
 		Category: book.Category.Name,
 		Status:   statusOrDefault(book.Status),
 		Price:    formatPrice(book.Price),
@@ -300,10 +300,20 @@ func toBookItem(book model.Book) partials.BookItem {
 	}
 }
 
-// splitAuthors splits "A, B" into trimmed, non-empty names.
+// authorLines returns the author names as the form shows them: one on each line. A comma
+// cannot separate them, because it is a normal part of a name ("King, Stephen").
+func authorLines(book model.Book) string {
+	names := make([]string, 0, len(book.Authors))
+	for _, author := range book.Authors {
+		names = append(names, author.FullName)
+	}
+	return strings.Join(names, "\n")
+}
+
+// splitAuthors returns the trimmed, non-empty lines of the author field.
 func splitAuthors(raw string) []string {
 	names := make([]string, 0, 1)
-	for _, name := range strings.Split(raw, ",") {
+	for _, name := range strings.Split(raw, "\n") {
 		if name = strings.TrimSpace(name); name != "" {
 			names = append(names, name)
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -20,8 +21,8 @@ import (
 	"libratrack/internal/testdb"
 )
 
-// product is the API of the server on a database schema of its own. These tests check
-// routes, access rules, handlers and SQL together; the tests of each layer use stubs.
+// product is the server on a database schema of its own. These tests check routes,
+// access rules, handlers and SQL together; the tests of each layer use stubs.
 type product struct {
 	t      *testing.T
 	db     *gorm.DB
@@ -73,6 +74,48 @@ func (p product) want(status int, token, method, path, body string, out any) {
 			p.t.Fatalf("%s %s: decode %s: %v", method, path, res.Body.String(), err)
 		}
 	}
+}
+
+// signIn creates an account with the role, signs in with the web form and returns the
+// session cookie.
+func (p product) signIn(email, role string) *http.Cookie {
+	p.t.Helper()
+	const password = "correct horse battery"
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		p.t.Fatalf("hash password: %v", err)
+	}
+	user := model.User{Email: email, Role: role, PasswordHash: hash}
+	if err := repository.NewUserRepository(p.db).Create(context.Background(), &user); err != nil {
+		p.t.Fatalf("create %s: %v", email, err)
+	}
+	res := p.submit(nil, "/login", url.Values{"email": {email}, "password": {password}})
+	cookies := res.Result().Cookies()
+	if res.Code != http.StatusSeeOther || len(cookies) != 1 {
+		p.t.Fatalf("sign in as %s: status %d, cookies %v", email, res.Code, cookies)
+	}
+	return cookies[0]
+}
+
+// open requests a page as a browser does; a nil session is a visitor.
+func (p product) open(session *http.Cookie, path string) *httptest.ResponseRecorder {
+	return p.browse(session, httptest.NewRequest(http.MethodGet, path, nil))
+}
+
+// submit posts a web form.
+func (p product) submit(session *http.Cookie, path string, form url.Values) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return p.browse(session, req)
+}
+
+func (p product) browse(session *http.Cookie, req *http.Request) *httptest.ResponseRecorder {
+	if session != nil {
+		req.AddCookie(session)
+	}
+	res := httptest.NewRecorder()
+	p.router.ServeHTTP(res, req)
+	return res
 }
 
 // The lowest right that a route needs. A role also has the rights of the roles above it.

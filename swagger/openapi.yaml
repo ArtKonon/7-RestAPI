@@ -374,7 +374,7 @@ paths:
       tags: [auth]
       summary: Get a JWT (valid for 24 hours)
       description: |
-        Failed sign-ins are counted per client address: 5 for one email and 20 in all
+        Failed sign-ins are counted per client address: 5 for one email and 100 in all
         within 15 minutes. Then the server answers `429` until the window ends, even for
         the right password. A successful sign-in resets the count for that email. The
         web sign-in form at `/login` shares the same count. Attempts that are still being

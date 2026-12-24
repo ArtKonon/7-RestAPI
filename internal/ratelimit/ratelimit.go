@@ -146,11 +146,12 @@ func networkOf(ip string) string {
 	return network.String()
 }
 
-// Limits of NewLoginLimiter.
+// Limits of NewLoginLimiter. Behind NAT, and in Docker Desktop, many people have one
+// address, so the limit of an address is much higher than the limit of one account.
 const (
 	LoginWindow             = 15 * time.Minute
 	LoginFailuresPerAccount = 5
-	LoginFailuresPerIP      = 20
+	LoginFailuresPerIP      = 100
 )
 
 // LoginLimiter throttles failed sign-ins. It counts failures per client address

@@ -6,9 +6,10 @@ import (
 
 // BookForm is the state of the create and edit book form.
 type BookForm struct {
-	ID       int
-	Title    string
-	ISBN     string
+	ID    int
+	Title string
+	ISBN  string
+	// Author holds the names of the authors, one on each line.
 	Author   string
 	Category string
 	Status   string
@@ -54,8 +55,9 @@ templ BookFormFields(form BookForm) {
 	</div>
 	<div class="field-group">
 		<div class="field">
-			<label for="author">Author</label>
-			<input id="author" name="author" type="text" value={ form.Author } placeholder="Separate several authors with commas" required/>
+			<label for="author">Authors</label>
+			<textarea id="author" name="author" rows="3" required aria-describedby="author-hint">{ form.Author }</textarea>
+			<small id="author-hint" class="field-hint">One author per line.</small>
 		</div>
 		<div class="field">
 			<label for="category">Category</label>

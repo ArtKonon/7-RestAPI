@@ -75,7 +75,9 @@ func TestEnsureAdmin(t *testing.T) {
 		{name: "the password proves the owner", accounts: account(model.RoleReader, operator), adminPassword: operator, wantRole: model.RoleAdmin},
 		{name: "another password stops the start", accounts: account(model.RoleReader, stranger), adminPassword: operator, wantRole: model.RoleReader, wantErr: "account 7, created 2026-12-03"},
 		{name: "without a password the log names the account", accounts: account(model.RoleLibrarian, stranger), wantRole: model.RoleAdmin, wantLog: "account 7, created 2026-12-03"},
-		{name: "an admin is not checked again", accounts: account(model.RoleAdmin, stranger), adminPassword: operator, wantRole: model.RoleAdmin},
+		{name: "an admin with this password", accounts: account(model.RoleAdmin, operator), adminPassword: operator, wantRole: model.RoleAdmin},
+		{name: "an admin without ADMIN_PASSWORD", accounts: account(model.RoleAdmin, stranger), wantRole: model.RoleAdmin},
+		{name: "a changed ADMIN_PASSWORD does not change the account", accounts: account(model.RoleAdmin, stranger), adminPassword: operator, wantRole: model.RoleAdmin, wantLog: "ADMIN_PASSWORD is not the password of account 7"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

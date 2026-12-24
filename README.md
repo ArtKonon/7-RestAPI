@@ -43,7 +43,8 @@ promotes the admin account from `ADMIN_EMAIL` and `ADMIN_PASSWORD`, and listens 
 In Compose the server reads the settings from `.env`, but `docker-compose.yml` sets
 `DATABASE_URL` (the database host is `postgres` there) and `PORT` (it must match the
 port mapping). The data stays in the `postgres_data` volume after
-`docker compose down`; `docker compose down -v` deletes it.
+`docker compose down`; `docker compose down -v` deletes it. PostgreSQL is open only to
+this computer, because its password is in `docker-compose.yml`.
 
 - Web UI: <http://localhost:8080/>
 - Swagger UI: <http://localhost:8080/swagger/index.html>
@@ -92,7 +93,7 @@ docker compose up -d --no-build
 | `JWT_SECRET` | none, **required** | Signs API tokens and web sessions. At least 32 bytes: `openssl rand -hex 32`. |
 | `REQUIRE_AUTH_FOR_WRITES` | `true` | `true`: only librarians and admins change the catalog, in the API and in the web UI. `false`: anyone can; use it only for demos and the course checks (the server logs a warning). |
 | `ADMIN_EMAIL` | empty | This account becomes `admin` at startup. Without `ADMIN_PASSWORD` it must exist, and the log names it: check that it is yours. |
-| `ADMIN_PASSWORD` | empty | With `ADMIN_EMAIL`: creates the account if it does not exist (8 to 72 bytes). An existing account becomes admin only if this is its password; otherwise the server does not start. |
+| `ADMIN_PASSWORD` | empty | With `ADMIN_EMAIL`: creates the account if it does not exist (8 to 72 bytes). An existing account becomes admin only if this is its password; otherwise the server does not start. A new value does not change the password of the account: the server logs a warning. |
 | `TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDRs of reverse proxies that may set `X-Forwarded-For`. Empty: the peer address is the client address. |
 | `DB_LOG_LEVEL` | `info` | `silent`, `error`, `warn` or `info`; `info` logs every SQL query, without the values in it. |
 | `GIN_MODE` | `release` | `debug`, `test` or `release`. |
@@ -251,14 +252,15 @@ it is not part of the product.
 - **CSRF.** Web forms are checked with Go's `http.CrossOriginProtection`, which uses
   the `Sec-Fetch-Site` and `Origin` headers, so the forms need no tokens. The JSON API
   uses bearer tokens and is not affected.
-- **Rate limits.** After 5 failures for one email from one address, or 20 from one
-  address, within 15 minutes, sign-in answers `429` with `Retry-After`. Registration
-  allows 20 attempts per address per hour; a typo in the form does not count. The API
-  and the web forms share the counters. An attempt takes its place before the password
-  is checked, so parallel requests cannot get around the limit. If more than 20 people
-  sign in from one address at the same moment, the others get `Retry-After: 1`. An
-  IPv6 client can change its address inside its /64 network, so the network counts as
-  one address.
+- **Rate limits.** After 5 failures for one email from one address, or 100 from one
+  address, within 15 minutes, sign-in answers `429` with `Retry-After`. The second limit
+  is high on purpose: a whole class behind one router has one address, and a few typing
+  errors must not lock everybody out. Registration allows 20 attempts per address per
+  hour; a typo in the form does not count. The API and the web forms share the counters.
+  An attempt takes its place before the password is checked, so parallel requests cannot
+  get around the limit. If more than 100 people sign in from one address at the same
+  moment, the others get `Retry-After: 1`. An IPv6 client can change its address inside
+  its /64 network, so the network counts as one address.
 - **Admin account.** Registration is public and does not confirm the email, so a
   stranger can own the account of `ADMIN_EMAIL` before it is set. Therefore the server
   gives such an account the admin role only if `ADMIN_PASSWORD` is its password.
@@ -292,7 +294,8 @@ it is not part of the product.
   `500`, and the details go only to the log.
 - **Personal data in logs.** The SQL log holds no values, because they include emails and
   password hashes. The request log leaves out the query string: it holds searches and,
-  for the loan list, the email of a reader.
+  for the loan list, the email of a reader. A panic is logged without the request,
+  because its headers hold the session cookie.
 - **Loan list.** A filter without a value gives `400`, not all loans: a script that lost
   the inventory number must not take back another copy.
 - **One forced change to an official file.** The theme 8 check needs the module name
@@ -316,7 +319,8 @@ it is not part of the product.
   A role change or a removed account takes effect at once, but there is no way yet
   to end one session or to change a password.
 - Loans and account administration have no web pages; they work through the API.
-- The book form takes the names of the authors. If two authors have the same name, a
+- The book form takes the names of the authors, one on each line (a comma can be a part
+  of a name, as in "King, Stephen"). If two authors have the same name, a
   new book gets the one that was added first; the API takes author ids.
 - Price is a `NUMERIC(10,2)` column but a `float64` in Go, rounded to cents.
 - Without JavaScript, browser validation messages use the language of the operating

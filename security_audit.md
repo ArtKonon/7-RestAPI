@@ -4,7 +4,7 @@ Scope: the server started with `go run ./cmd/api` (`app.NewRouterWithDB`): the J
 API, the web UI, configuration and the database layer. The in-memory course router
 (`app.NewRouter`) has no accounts and is out of scope.
 
-Date: 2026-12-22. Code: the changes after commit `7b2d590`. The access rules are in
+Date: 2026-12-24. Code: the changes after commit `b3259e6`. The access rules are in
 [security_design.txt](security_design.txt).
 
 Status values: **Fixed** (the code closes the issue, and a test checks it where a test
@@ -47,10 +47,14 @@ trade-off, kept on purpose).
 | 30 | The last administrator could lose the role | Low | Fixed |
 | 31 | Sign-out does not revoke the token | Low | Open |
 | 32 | The `Secure` cookie flag depends on a client header | Low | Open |
-| 33 | Line breaks from the address reach the request log | Low | Open |
-| 34 | Compose opens the PostgreSQL port on every interface | Low | Open |
+| 33 | Line breaks from the address reached the request log | Low | Fixed |
+| 34 | Compose opened the PostgreSQL port on every interface | Low | Fixed |
 | 35 | No automatic check for vulnerable dependencies | Low | Open |
 | 36 | The email of the user stayed in the browser after sign-out | Low | Fixed |
+| 37 | One person could lock everybody at a shared address out | Medium | Fixed |
+| 38 | Swagger UI kept the token in the browser | Low | Fixed |
+| 39 | The panic log could hold the session cookie | Low | Fixed |
+| 40 | A new `ADMIN_PASSWORD` was ignored without a message | Low | Fixed |
 
 ## Fixed
 
@@ -104,8 +108,8 @@ trade-off, kept on purpose).
 
 ### 7. Password guessing
 - Severity: Medium. Status: Fixed.
-- Fix: failed sign-ins are counted per client address: 5 for one email and 20 in all
-  within 15 minutes. Then sign-in answers `429` with `Retry-After`, even for the right
+- Fix: failed sign-ins are counted per client address: 5 for one email and 100 in all
+  (finding 37) within 15 minutes. Then sign-in answers `429` with `Retry-After`, even for the right
   password. The API and the web form share the counters. A successful sign-in resets
   only the counter of that email.
 - Tests: `TestLogin_ThrottlesRepeatedFailures`, `TestLogin_SuccessResetsTheAccountCounter`,
@@ -313,6 +317,51 @@ trade-off, kept on purpose).
 - Tests: `TestPagesLeaveNoCopiesInTheBrowser`. Checked in Chrome before and after the
   change.
 
+### 33. Line breaks from the address reached the request log
+- Severity: Low. Status: Fixed (2026-12-24).
+- Finding: the request log printed the decoded path, so `%0A` in an address started a new
+  line and could imitate another log entry.
+- Fix: the log holds the path as it was sent (escaped).
+- Tests: `TestLoggerWritesOneLineForEveryAddress`.
+
+### 34. Compose opened the PostgreSQL port on every interface
+- Severity: Low. Status: Fixed (2026-12-24).
+- Finding: `docker-compose.yml` published port 5432 with a well-known password, so anyone
+  in the same network could read and change the database.
+- Fix: the port is open only on `127.0.0.1`. A database container that was created before
+  the change keeps the old port until `docker compose up -d` creates it again.
+
+### 37. One person could lock everybody at a shared address out
+- Severity: Medium. Status: Fixed (2026-12-24).
+- Finding: 20 wrong passwords from one address closed sign-in for that address for 15
+  minutes. Behind NAT, and in Docker Desktop, all users have one address.
+- Fix: the limit of an address is 100. The limit of 5 for one email stays, so guessing the
+  password of one account is not easier. What is left: one address can try up to 100
+  passwords in 15 minutes across different accounts.
+- Tests: `TestLoginLimiterLeavesRoomForASharedAddress`, `TestLoginLimiter`.
+
+### 38. Swagger UI kept the token in the browser
+- Severity: Low. Status: Fixed (2026-12-24).
+- Finding: `persistAuthorization` stored the bearer token in `localStorage`, so the next
+  person at a shared computer could use it until it expired.
+- Fix: the option is off. A reload of the page forgets the token.
+- Tests: `TestSwaggerDoesNotKeepTheToken`.
+
+### 39. The panic log could hold the session cookie
+- Severity: Low. Status: Fixed (2026-12-24).
+- Finding: Gin wrote its own record of a panic. With `GIN_MODE=debug` it holds the request
+  headers. Gin hides only `Authorization`, so the session cookie stayed readable. Every
+  panic was also logged twice.
+- Fix: only the handler of the application logs a panic, without the request.
+- Tests: `TestRecoveryLogsAPanicOnceAndWithoutTheRequest`.
+
+### 40. A new `ADMIN_PASSWORD` was ignored without a message
+- Severity: Low. Status: Fixed (2026-12-24).
+- Finding: `ADMIN_PASSWORD` is used only to create the account. After a change of the value
+  the old password still worked, and nothing told the operator.
+- Fix: the server logs a warning at startup. There is no way yet to change a password.
+- Tests: `TestEnsureAdmin`.
+
 ## Accepted
 
 ### 22. Rate limiters are per instance and in memory
@@ -347,17 +396,6 @@ trade-off, kept on purpose).
 - The flag follows `X-Forwarded-Proto` from any client and ignores `TRUSTED_PROXIES`.
   Behind a proxy that does not send the header the cookie has no `Secure` flag.
 - Recommendation: a `COOKIE_SECURE` setting.
-
-### 33. Line breaks from the address reach the request log
-- Severity: Low. Status: Open.
-- The request log prints the decoded path, so `%0A` in an address starts a new line and
-  can imitate another log entry.
-- Recommendation: print the path with `%q`.
-
-### 34. Compose opens the PostgreSQL port on every interface
-- Severity: Low. Status: Open.
-- `docker-compose.yml` publishes port 5432 with a well-known password.
-- Recommendation: `127.0.0.1:5432:5432`.
 
 ### 35. No automatic check for vulnerable dependencies
 - Severity: Low. Status: Open.

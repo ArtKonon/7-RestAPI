@@ -19,6 +19,8 @@ import (
 // the email, so the account may belong to a stranger who took the address first.
 // Therefore it becomes admin only if password is its password. An empty password means
 // that the operator knows the account; the log names it, so a mistake can be noticed.
+// For an account that is admin already, the log says when password is not its password:
+// a new ADMIN_PASSWORD does not change the password of the account.
 func EnsureAdmin(ctx context.Context, users repository.UserRepository, email, password string) error {
 	email, err := auth.NormalizeEmail(email)
 	if err != nil {
@@ -39,6 +41,10 @@ func EnsureAdmin(ctx context.Context, users repository.UserRepository, email, pa
 	case err != nil:
 		return err
 	case user.Role == model.RoleAdmin:
+		if password != "" && auth.ComparePassword(password, user.PasswordHash) != nil {
+			log.Printf("warning: ADMIN_PASSWORD is not the password of account %d (ADMIN_EMAIL); "+
+				"it is used only to create the account, so the old password stays", user.ID)
+		}
 		return nil
 	}
 

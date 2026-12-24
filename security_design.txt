@@ -13,6 +13,8 @@ Roles
 - The first admin comes from ADMIN_EMAIL (and ADMIN_PASSWORD) at startup. An existing
   account gets the role only if ADMIN_PASSWORD is its password; otherwise the server
   does not start. With ADMIN_EMAIL alone the account gets the role, and the log names it.
+- ADMIN_PASSWORD never changes the password of an existing account. If it is not the
+  password of the admin account, the server logs a warning.
 - Only an admin gives another role, through PUT /api/v1/users/{id}/role. The last admin
   cannot lose the role (409), also when two admins demote each other at once.
 
@@ -89,9 +91,10 @@ Passwords and sign-in
 - Emails are checked with net/mail and stored in lower case.
 - An unknown email and a wrong password get the same answer in the same time (a
   bcrypt comparison with a dummy hash runs for an unknown email).
-- Failed sign-ins are limited per client address: 5 for one email and 20 in all
+- Failed sign-ins are limited per client address: 5 for one email and 100 in all
   within 15 minutes; then 429 with Retry-After. The API and the web form share the
-  counters. A successful sign-in resets the counter of that email.
+  counters. A successful sign-in resets the counter of that email. The limit of the
+  address is higher, because many people can share one address (NAT, Docker Desktop).
 - Registrations are limited per client address: 20 per hour; then 429 with
   Retry-After. The API and the web form share the counter. Only attempts that reach
   the password hash count (a new account or a taken email); a malformed email or a
@@ -132,6 +135,7 @@ Browser protections (every response)
   page uses inline scripts, event handlers or style attributes.
 - htmx keeps no copies of visited pages in localStorage. They would hold the email of
   the user after signing out.
+- Swagger UI does not store the bearer token: a reload of the page forgets it.
 - HSTS is not set by the application: the HTTPS proxy in front of it should send it.
 
 Secrets and configuration
@@ -139,14 +143,17 @@ Secrets and configuration
   otherwise. It signs API tokens and web sessions.
 - Secrets come only from the environment; .env is ignored by git, .env.example holds
   no secret values.
+- Compose opens the PostgreSQL port only on 127.0.0.1: its password is public.
 - An unknown value of REQUIRE_AUTH_FOR_WRITES, TRUSTED_PROXIES, DB_LOG_LEVEL or GIN_MODE
   stops the server, so a typo never changes a protection or a log level silently.
 
 Logging and errors
 - The request log holds method, path, status, latency, client address and user agent.
   Request bodies, and so passwords, are never logged. Query strings are not logged
-  either: they hold searches and the email filter of the loan list.
+  either: they hold searches and the email filter of the loan list. The path is logged
+  as it was sent (escaped), so it cannot start a new line. /clock is not logged.
 - The SQL log shows the queries without the values, so it holds no emails and no
   password hashes.
-- A panic gives a generic 500; the details go only to the log.
+- A panic gives a generic 500; the details go only to the log, without the headers of
+  the request, because they hold the session cookie.
 - Errors use one JSON envelope and never contain driver messages or stack traces.

@@ -4,7 +4,6 @@ window.ui = SwaggerUIBundle({
   url: "/swagger/openapi.yaml",
   dom_id: "#swagger-ui",
   deepLinking: true,
-  persistAuthorization: true,
   // No calls to the public validator: the specification is checked in development.
   validatorUrl: null,
 });

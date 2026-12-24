@@ -14,14 +14,16 @@ import (
 )
 
 // Logger writes one line per request. It never logs bodies, which hold passwords, or
-// query strings, which hold searches and the emails of readers.
+// query strings, which hold searches and the emails of readers. The path stays escaped,
+// so a line break in it cannot start a false line. The clock of the start page is left
+// out: every open page asks for it every 2 seconds.
 func Logger() gin.HandlerFunc {
-	return gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true, Formatter: func(param gin.LogFormatterParams) string {
+	return gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/clock"}, Formatter: func(param gin.LogFormatterParams) string {
 		return fmt.Sprintf("%s - [%s] \"%s %s %s %d %s \"%s\" %s\n",
 			param.ClientIP,
 			param.TimeStamp.Format(time.RFC3339),
 			param.Method,
-			param.Path,
+			param.Request.URL.EscapedPath(),
 			param.Request.Proto,
 			param.StatusCode,
 			param.Latency,
@@ -32,9 +34,10 @@ func Logger() gin.HandlerFunc {
 }
 
 // Recovery turns a panic into a 500 with the generic error envelope. The panic value
-// and the stack trace go only to the log.
+// and the stack trace go only to the log. The writer is nil because the own log of gin
+// would repeat the panic and, in debug mode, add the request with its session cookie.
 func Recovery() gin.HandlerFunc {
-	return gin.CustomRecovery(func(c *gin.Context, recovered any) {
+	return gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, recovered any) {
 		log.Printf("panic recovered: %v\n%s", recovered, debug.Stack())
 		apierror.Write(c, http.StatusInternalServerError, apierror.CodeInternal, "internal server error")
 	})

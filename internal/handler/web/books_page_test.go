@@ -107,13 +107,13 @@ func TestCreateBookRejectsInvalidFormAndKeepsInput(t *testing.T) {
 	}{
 		{name: "missing title", form: with("title", " "), wantErr: "Title is required."},
 		{name: "missing isbn", form: with("isbn", ""), wantErr: "ISBN is required."},
-		{name: "missing author", form: with("author", " , "), wantErr: "Author is required."},
+		{name: "missing author", form: with("author", " \r\n "), wantErr: "Author is required."},
 		{name: "unknown status", form: with("status", "lost"), wantErr: "Status must be"},
 		{name: "negative price", form: with("price", "-1"), wantErr: "Price must be"},
 		{name: "price is not a number", form: with("price", "ten"), wantErr: "Price must be"},
 		{name: "long title", form: with("title", strings.Repeat("x", 256)), wantErr: "Title must be at most 255 characters long."},
 		{name: "long isbn", form: with("isbn", strings.Repeat("9780441172719", 5)), wantErr: "ISBN must be at most 64 characters long."},
-		{name: "long name of the second author", form: with("author", "Frank Herbert, "+strings.Repeat("x", 256)), wantErr: "Author name must be at most 255 characters long."},
+		{name: "long name of the second author", form: with("author", "Frank Herbert\r\n"+strings.Repeat("x", 256)), wantErr: "Author name must be at most 255 characters long."},
 		{name: "long category", form: with("category", strings.Repeat("x", 256)), wantErr: "Category must be at most 255 characters long."},
 		{name: "null character", form: with("title", "Du\x00ne"), wantErr: "Title must not contain a null character."},
 		{name: "invalid UTF-8", form: with("category", "\xff"), wantErr: "Category must be valid UTF-8 text."},
@@ -147,7 +147,7 @@ func TestCreateBookStoresStatusPriceAndSeveralAuthors(t *testing.T) {
 	res := httptest.NewRecorder()
 	form := url.Values{
 		"title": {"The Go Programming Language"}, "isbn": {"9780134190440"},
-		"author": {"Alan Donovan, Brian Kernighan"}, "category": {"Programming"},
+		"author": {"Alan Donovan\r\nBrian Kernighan"}, "category": {"Programming"},
 		"status": {"checked_out"}, "price": {"39.5"},
 	}
 

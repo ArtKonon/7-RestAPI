@@ -122,6 +122,7 @@ code {
 .search-form input,
 .book-form input,
 .book-form select,
+.book-form textarea,
 .wishlist-form input,
 .form-card input,
 .form-card textarea {
@@ -131,6 +132,10 @@ code {
   padding: 0.75rem 0.9rem;
   font: inherit;
   background: #fff;
+}
+
+.book-form textarea {
+  resize: vertical;
 }
 
 .book-table,
@@ -249,6 +254,10 @@ code {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 1rem;
+}
+
+.field-group + .field-group {
+  margin-top: 1rem;
 }
 
 .field {
