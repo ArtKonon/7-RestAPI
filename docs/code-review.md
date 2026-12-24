@@ -1,4 +1,4 @@
-# Оценка проекта LibraTrack (7-RestAPI) и рекомендации
+# Оценка проекта LibraTrack (Libratrack-RestAPI) и рекомендации
 
 _Дата анализа: 2026-12-01, коммит `f7fd4cb`._
 

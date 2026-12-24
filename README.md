@@ -60,6 +60,28 @@ curl -s localhost:8080/api/v1/books -H "Authorization: Bearer $TOKEN" \
   -d '{"title":"The Go Programming Language","isbn":"9780134190440","category_id":1,"author_ids":[1]}'
 ```
 
+## Container image
+
+CI publishes the server from `main` as `ghcr.io/artkonon/libratrack`, for amd64 and
+arm64. To run it, a computer needs only Docker, `docker-compose.yml` and `.env`, not the
+source code:
+
+```sh
+docker compose pull app            # download the newest image; repeat it to update
+docker compose up -d --no-build
+```
+
+| Tag | Image |
+|---|---|
+| `latest` | the newest build of `main` |
+| `sha-<commit>` | the build of one commit, for example `sha-9fd929a` |
+
+- The data stays in the `postgres_data` volume when the image changes.
+- To run another version, change the tag in `docker-compose.yml`. An older image does not
+  start on a database that already has newer migrations.
+- `docker compose up --build` gives your own build the name of the published image;
+  `docker compose pull app` brings the published one back.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -205,6 +227,7 @@ docs/                 assignment text and code review
 |---|---|
 | `ci.yml` (course) | the official files match `.github/tests.sha256`; `gofmt`; `go vet`; the course autotests |
 | `theme8-check.yml` | static checks; migrations up, down and up again; `go test -race` on a real database with no skipped tests; a curl smoke test of the API; a constant number of SELECTs for `GET /api/v1/books` (no N+1) |
+| `image.yml` | `go vet`; `go test -race` on a real database; the container image starts on an empty database and serves the API, the pages and the static files. A push to `main` then publishes the [image](#container-image); a pull request does not |
 
 ## Course contract
 

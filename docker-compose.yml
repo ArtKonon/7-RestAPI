@@ -17,6 +17,9 @@ services:
       - postgres_data:/var/lib/postgresql/data
 
   app:
+    # "docker compose pull app" downloads the image that CI published from main;
+    # "docker compose up --build" builds an image with the same name from the source.
+    image: ghcr.io/artkonon/libratrack:latest
     build: .
     env_file:
       - path: .env
