@@ -68,8 +68,8 @@ func (p product) account(email, role string) (int, string) {
 	if err != nil {
 		p.t.Fatalf("hash the password: %v", err)
 	}
-	user := model.User{Email: email, Role: role, PasswordHash: hash}
-	if err := repository.NewUserRepository(p.db).Create(context.Background(), &user); err != nil {
+	user, err := repository.NewStore(p.db).CreateUser(context.Background(), model.User{Email: email, Role: role, PasswordHash: hash})
+	if err != nil {
 		p.t.Fatalf("create %s: %v", email, err)
 	}
 	token, err := auth.GenerateToken(user.ID, user.Role, time.Hour)
@@ -87,7 +87,7 @@ func (p product) addBook(title string, authors ...string) int {
 	for _, name := range authors {
 		book.Authors = append(book.Authors, model.Author{FullName: name})
 	}
-	created, err := repository.NewGormBookRepository(p.db).Create(context.Background(), book)
+	created, err := repository.NewStore(p.db).CreateBook(context.Background(), book)
 	if err != nil {
 		p.t.Fatalf("add the book %q: %v", title, err)
 	}
@@ -116,6 +116,22 @@ func (p product) want(status int, token, method, path, body string, out any) {
 	if out != nil {
 		if err := json.Unmarshal(res.Body.Bytes(), out); err != nil {
 			p.t.Fatalf("%s %s: decode %s: %v", method, path, res.Body.String(), err)
+		}
+	}
+}
+
+// request is a call of the JSON API that must fail. word is a part of the message, in
+// lower case: the client has to see what to correct.
+type request struct{ method, path, body, word string }
+
+// refuses checks the status and the error code that the requests get.
+func (p product) refuses(token string, status int, code string, requests ...request) {
+	p.t.Helper()
+	for _, r := range requests {
+		res := p.send(token, r.method, "/api/v1"+r.path, r.body)
+		message, found := strings.CutPrefix(res.Body.String(), `{"error":{"code":"`+code+`","message":"`)
+		if res.Code != status || !found || !strings.Contains(strings.ToLower(message), r.word) {
+			p.t.Errorf("%s %s %.120s\ngot %d %s, want %d %s with %q", r.method, r.path, r.body, res.Code, res.Body.String(), status, code, r.word)
 		}
 	}
 }

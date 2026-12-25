@@ -1,127 +1,79 @@
+// Package handler holds the JSON API handlers. A handler reads the request, calls the store
+// and writes the answer. The rules of a record are not here: package model and the database
+// check them, so the API and the web pages follow the same ones.
 package handler
 
 import (
+	"cmp"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
-	"libratrack/internal/validate"
+	"libratrack/internal/apierror"
+	"libratrack/internal/ratelimit"
+	"libratrack/internal/repository"
 )
 
 const (
 	maxBodyBytes = 1 << 20
-	defaultPage  = 1
-	defaultLimit = 10
 	maxLimit     = 100
 )
 
-var errTrailingData = errors.New("unexpected data after the JSON value")
-
-// decodeJSON decodes exactly one JSON value from the request body into dst. An empty
-// body, broken JSON, a value of the wrong type and data after the value are errors.
-func decodeJSON(c *gin.Context, dst any) error {
-	if c.Request.Body == nil {
-		return io.EOF
-	}
-	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes))
-	if err := decoder.Decode(dst); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return errTrailingData
-	}
-	return nil
+// API serves /api/v1 of the server: one method for each route. Package app has the routes
+// and the roles that may use them.
+type API struct {
+	Store         *repository.Store
+	Logins        *ratelimit.LoginLimiter
+	Registrations *ratelimit.RegistrationLimiter
 }
 
-// parseID parses an {id} path parameter: an integer from 0 to 4294967295. A valid id
-// that does not exist is a 404, not a 400.
-func parseID(raw string) (int, bool) {
-	id, err := strconv.ParseUint(raw, 10, 32)
+// pathID, decode and pagination each read one part of the request. When it is wrong, they
+// write the error and return false, and the handler only has to return.
+
+// pathID reads {id}: an integer from 0 to 4294967295. An id in this range is valid, also
+// when no record has it: that is a 404, not a 400.
+func pathID(c *gin.Context) (int, bool) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		apierror.Write(c, http.StatusBadRequest, apierror.CodeInvalidID, "id must be an integer from 0 to 4294967295")
+	}
 	return int(id), err == nil
 }
 
-// pageWindow is a validated ?page=&limit= pair.
-type pageWindow struct {
-	Offset int
-	Limit  int
-	// Empty is true when the page starts beyond any possible data, for example
-	// page=9223372036854775807: the offset would overflow int.
-	Empty bool
+// decode reads the body into dst.
+func decode(c *gin.Context, dst any) bool {
+	if err := readJSON(c, dst); err != nil {
+		validationError(c, "invalid request body")
+		return false
+	}
+	return true
 }
 
-// parsePagination reads ?page (default 1) and ?limit (default 10). Both must be
-// integers >= 1, and limit is capped at 100. It returns false for invalid values.
-func parsePagination(c *gin.Context) (pageWindow, bool) {
-	page, ok := positiveInt(c.Query("page"), defaultPage)
-	if !ok {
-		return pageWindow{}, false
+// readJSON reads the body into dst: exactly one JSON value with the right types.
+func readJSON(c *gin.Context, dst any) error {
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes))
+	if err != nil {
+		return err
 	}
-	limit, ok := positiveInt(c.Query("limit"), defaultLimit)
-	if !ok {
-		return pageWindow{}, false
+	return json.Unmarshal(body, dst)
+}
+
+// pagination reads ?page (1 by default) and ?limit (10 by default, 100 at most) and returns
+// how many rows to skip and to read. A page after the last one is valid and empty.
+func pagination(c *gin.Context) (offset, limit int, ok bool) {
+	// Atoi returns 0 for a text that is not a number and math.MaxInt for a number that is
+	// too large, so the errors need no check of their own.
+	page, _ := strconv.Atoi(cmp.Or(c.Query("page"), "1"))
+	limit, _ = strconv.Atoi(cmp.Or(c.Query("limit"), "10"))
+	if page < 1 || limit < 1 {
+		apierror.Write(c, http.StatusBadRequest, apierror.CodeInvalidPagination, "page and limit must be integers >= 1")
+		return 0, 0, false
 	}
 	limit = min(limit, maxLimit)
-
-	if page-1 > math.MaxInt/limit {
-		return pageWindow{Limit: limit, Empty: true}, true
-	}
-	return pageWindow{Offset: (page - 1) * limit, Limit: limit}, true
-}
-
-// positiveInt parses an integer >= 1. Positive numbers too large for int are
-// returned as math.MaxInt: they are valid, just far beyond the data.
-func positiveInt(raw string, def int) (int, bool) {
-	if raw == "" {
-		return def, true
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil {
-		var numErr *strconv.NumError
-		if errors.As(err, &numErr) && errors.Is(numErr.Err, strconv.ErrRange) && !strings.HasPrefix(raw, "-") {
-			return math.MaxInt, true
-		}
-		return 0, false
-	}
-	return n, n >= 1
-}
-
-// requiredString returns the trimmed value and whether it is present and not blank.
-func requiredString(value *string) (string, bool) {
-	if value == nil {
-		return "", false
-	}
-	trimmed := strings.TrimSpace(*value)
-	return trimmed, trimmed != ""
-}
-
-// requiredText returns the trimmed value of a required text field. The error names the
-// field: the value is missing, blank, too long (in characters) or cannot be stored.
-func requiredText(name string, value *string, maxLength int) (string, error) {
-	text, ok := requiredString(value)
-	if !ok {
-		return "", fmt.Errorf("%s is required", name)
-	}
-	if err := validate.Text(text, maxLength); err != nil {
-		return "", fmt.Errorf("%s %w", name, err)
-	}
-	return text, nil
-}
-
-// checkOptionalText returns an error that names the field when value is given and
-// cannot be stored. Optional texts have no length limit of their own.
-func checkOptionalText(name string, value *string) error {
-	if value == nil {
-		return nil
-	}
-	if err := validate.Text(*value, 0); err != nil {
-		return fmt.Errorf("%s %w", name, err)
-	}
-	return nil
+	page = min(page, math.MaxInt/maxLimit) // the offset must not overflow
+	return (page - 1) * limit, limit, true
 }

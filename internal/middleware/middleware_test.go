@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"libratrack/internal/apierror"
 )
 
 // requestLog returns what Logger writes for a GET request to target.
@@ -25,6 +28,7 @@ func requestLog(t *testing.T, target string) string {
 	for _, path := range []string{"/loans", "/clock"} {
 		router.GET(path, func(c *gin.Context) { c.Status(http.StatusOK) })
 	}
+	router.GET("/failure", func(c *gin.Context) { apierror.Internal(c, errors.New("the disk is full")) })
 	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, target, nil))
 	return out.String()
 }
@@ -55,6 +59,13 @@ func TestLoggerWritesOneLineForEveryAddress(t *testing.T) {
 func TestLoggerSkipsTheClock(t *testing.T) {
 	if out := requestLog(t, "/clock"); out != "" {
 		t.Fatalf("the clock must not fill the log, got %q", out)
+	}
+}
+
+// The client of a failed request gets a general text, so only the log says why it failed.
+func TestLoggerShowsWhyARequestFailed(t *testing.T) {
+	if out := requestLog(t, "/failure"); !strings.Contains(out, " 500 ") || !strings.Contains(out, "the disk is full") {
+		t.Fatalf("the log must have the status and the error, got %q", out)
 	}
 }
 

@@ -1,14 +1,11 @@
 package web
 
 import (
-	"errors"
 	"log"
 	"net/http"
-	"strings"
 
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
-	"libratrack/internal/validate"
 	pages "libratrack/web/templates/pages"
 )
 
@@ -19,12 +16,12 @@ const booksPerAuthor = 10
 // search matches the name, the bio and the book titles.
 func (h *Handler) AuthorsPage(w http.ResponseWriter, r *http.Request) {
 	list := parseListRequest(r, "/authors")
-	authors, err := h.Authors.ListWithBooks(r.Context(), repository.AuthorFilter{
+	authors, err := h.Store.AuthorsWithBooks(r.Context(), repository.AuthorFilter{
 		Search: list.query, Offset: list.offset(), Limit: pageSize + 1,
 		BookLimit: booksPerAuthor + 1, // the extra book tells that there are more
 	})
 	if err != nil {
-		serverError(w, err)
+		sendError(w, err)
 		return
 	}
 	if len(authors) == 0 && list.page > 1 {
@@ -54,81 +51,49 @@ func toAuthorCard(author model.Author) pages.AuthorCard {
 
 // EditAuthorPage handles GET /authors/{id}/edit.
 func (h *Handler) EditAuthorPage(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r)
+	id, ok := pathID(w, r)
 	if !ok {
-		http.Error(w, "invalid author id", http.StatusBadRequest)
 		return
 	}
-	author, err := h.Authors.GetByID(r.Context(), id)
-	if errors.Is(err, repository.ErrNotFound) {
-		http.Error(w, "author not found", http.StatusNotFound)
-		return
-	}
+	author, err := h.Store.Author(r.Context(), id)
 	if err != nil {
-		serverError(w, err)
+		sendError(w, err)
 		return
 	}
-	h.renderAuthorForm(w, r, pages.AuthorForm{ID: id, Name: author.FullName, Bio: bioText(author)}, http.StatusOK)
+	h.renderAuthorForm(w, r, pages.AuthorForm{ID: id, Name: author.FullName, Bio: bioText(author)}, nil)
 }
 
 // UpdateAuthor handles POST /authors/{id}: it changes the name and the bio of one
-// author. An invalid form is shown again with the error.
+// author. A refused form is shown again with the reason.
 func (h *Handler) UpdateAuthor(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r)
-	if !ok {
-		http.Error(w, "invalid author id", http.StatusBadRequest)
+	id, ok := pathID(w, r)
+	if !ok || !parseForm(w, r) {
 		return
 	}
-	if !parseForm(w, r) {
-		return
-	}
-	form := parseAuthorForm(r)
-	form.ID = id
-	if form.Error != "" {
-		h.renderAuthorForm(w, r, form, http.StatusUnprocessableEntity)
+	form := pages.AuthorForm{ID: id, Name: r.FormValue("name"), Bio: r.FormValue("bio")}
+	if err := h.Store.UpdateAuthor(r.Context(), id, model.Author{FullName: form.Name, Bio: &form.Bio}); err != nil {
+		h.renderAuthorForm(w, r, form, err)
 		return
 	}
 
-	err := h.Authors.Update(r.Context(), id, form.Name, &form.Bio)
-	switch {
-	case errors.Is(err, repository.ErrNotFound):
-		http.Error(w, "author not found", http.StatusNotFound)
-		return
-	case errors.Is(err, repository.ErrInvalidValue):
-		form.Error = invalidValueMessage
-		h.renderAuthorForm(w, r, form, http.StatusUnprocessableEntity)
-		return
-	case err != nil:
-		serverError(w, err)
-		return
-	}
-
-	position, err := h.Authors.Position(r.Context(), id)
+	position, err := h.Store.AuthorPosition(r.Context(), id)
 	if err != nil {
 		log.Printf("web: position of author %d: %v", id, err) // the author is saved, so open page 1
 	}
 	http.Redirect(w, r, rowAddress("/authors", pages.AuthorRowID(id), position), http.StatusSeeOther)
 }
 
-func (h *Handler) renderAuthorForm(w http.ResponseWriter, r *http.Request, form pages.AuthorForm, status int) {
+// renderAuthorForm shows the form. err is the reason why the store refused it, or nil
+// before the first submit.
+func (h *Handler) renderAuthorForm(w http.ResponseWriter, r *http.Request, form pages.AuthorForm, err error) {
+	message, status := explain(err)
+	if status == http.StatusInternalServerError {
+		http.Error(w, message, status)
+		return
+	}
+	form.Error = message
 	viewer := h.viewer(r)
 	h.renderPage(w, r, pages.AuthorEditPage(form, viewer), pages.AuthorEditContent(form, viewer), status)
-}
-
-// parseAuthorForm reads the submitted form. Form.Error describes the first problem.
-func parseAuthorForm(r *http.Request) pages.AuthorForm {
-	form := pages.AuthorForm{
-		Name: strings.TrimSpace(r.FormValue("name")),
-		Bio:  strings.TrimSpace(r.FormValue("bio")),
-	}
-	if form.Name == "" {
-		form.Error = "Name is required."
-	} else if err := validate.Text(form.Name, validate.MaxNameLength); err != nil {
-		form.Error = "Name " + err.Error() + "."
-	} else if err := validate.Text(form.Bio, 0); err != nil {
-		form.Error = "Bio " + err.Error() + "."
-	}
-	return form
 }
 
 // bioText returns the stored biography, or "" when there is none.
@@ -136,5 +101,5 @@ func bioText(author model.Author) string {
 	if author.Bio == nil {
 		return ""
 	}
-	return strings.TrimSpace(*author.Bio)
+	return *author.Bio
 }

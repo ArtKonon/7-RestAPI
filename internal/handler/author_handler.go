@@ -6,70 +6,33 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"libratrack/internal/model"
-	"libratrack/internal/repository"
-	"libratrack/internal/validate"
 )
 
-// AuthorHandler serves /api/v1/authors.
-type AuthorHandler struct {
-	authors repository.AuthorRepository
-}
-
-// NewAuthorHandler returns a handler backed by authors.
-func NewAuthorHandler(authors repository.AuthorRepository) *AuthorHandler {
-	return &AuthorHandler{authors: authors}
-}
-
-var authorMessages = errorMessages{NotFound: "author not found"}
-
-// Create handles POST /api/v1/authors.
-func (h *AuthorHandler) Create(c *gin.Context) {
+// CreateAuthor handles POST /api/v1/authors.
+func (a *API) CreateAuthor(c *gin.Context) {
 	var req struct {
-		FullName *string `json:"full_name"`
+		FullName string  `json:"full_name"`
 		Bio      *string `json:"bio"`
 	}
-	if err := decodeJSON(c, &req); err != nil {
-		validationError(c, "invalid request body")
+	if !decode(c, &req) {
 		return
 	}
-	name, err := requiredText("full_name", req.FullName, validate.MaxNameLength)
-	if err != nil {
-		validationError(c, err.Error())
-		return
-	}
-	if err := checkOptionalText("bio", req.Bio); err != nil {
-		validationError(c, err.Error())
-		return
-	}
-	author := model.Author{FullName: name, Bio: req.Bio}
-	if err := h.authors.Create(c.Request.Context(), &author); err != nil {
-		writeRepoError(c, err, authorMessages)
-		return
-	}
-	c.JSON(http.StatusCreated, author)
+	author, err := a.Store.CreateAuthor(c.Request.Context(), model.Author{FullName: req.FullName, Bio: req.Bio})
+	answer(c, http.StatusCreated, author, err)
 }
 
-// List handles GET /api/v1/authors.
-func (h *AuthorHandler) List(c *gin.Context) {
-	authors, err := h.authors.List(c.Request.Context())
-	if err != nil {
-		writeRepoError(c, err, authorMessages)
-		return
-	}
-	c.JSON(http.StatusOK, authors)
+// ListAuthors handles GET /api/v1/authors.
+func (a *API) ListAuthors(c *gin.Context) {
+	authors, err := a.Store.Authors(c.Request.Context())
+	answer(c, http.StatusOK, authors, err)
 }
 
-// Get handles GET /api/v1/authors/{id}.
-func (h *AuthorHandler) Get(c *gin.Context) {
-	id, ok := parseID(c.Param("id"))
+// GetAuthor handles GET /api/v1/authors/{id}.
+func (a *API) GetAuthor(c *gin.Context) {
+	id, ok := pathID(c)
 	if !ok {
-		invalidIDError(c)
 		return
 	}
-	author, err := h.authors.GetByID(c.Request.Context(), id)
-	if err != nil {
-		writeRepoError(c, err, authorMessages)
-		return
-	}
-	c.JSON(http.StatusOK, author)
+	author, err := a.Store.Author(c.Request.Context(), id)
+	answer(c, http.StatusOK, author, err)
 }

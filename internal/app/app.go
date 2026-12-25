@@ -1,4 +1,4 @@
-// Package app wires handlers, middleware and repositories into an http.Handler.
+// Package app wires the store, the middleware and the handlers into an http.Handler.
 package app
 
 import (
@@ -40,66 +40,52 @@ func NewRouter() http.Handler {
 // NewRouterWithDB returns the server: the JSON API and the HTML pages on PostgreSQL. It
 // only stores db, so tests can call it with a zero gorm.DB.
 func NewRouterWithDB(db *gorm.DB, cfg config.Config) http.Handler {
-	books := repository.NewGormBookRepository(db)
-	authors := repository.NewAuthorRepository(db)
-	users := repository.NewUserRepository(db)
+	store := repository.NewStore(db)
 	// One limiter of each kind for the API and the HTML forms, so both entry points
 	// count the same attempts.
 	logins := ratelimit.NewLoginLimiter()
 	registrations := ratelimit.NewRegistrationLimiter()
 
-	bookHandler := handler.NewBookHandler(books)
-	categoryHandler := handler.NewCategoryHandler(repository.NewCategoryRepository(db))
-	authorHandler := handler.NewAuthorHandler(authors)
-	copyHandler := handler.NewCopyHandler(repository.NewCopyRepository(db))
-	authHandler := handler.NewAuthHandler(users, logins, registrations)
-	userHandler := handler.NewUserHandler(users)
-	loanHandler := handler.NewLoanHandler(repository.NewLoanRepository(db), users)
-
 	router := newBaseRouter(cfg.TrustedProxies)
-	api := router.Group("/api/v1")
+	registerAPIRoutes(router.Group("/api/v1"), &handler.API{Store: store, Logins: logins, Registrations: registrations})
+	registerWebRoutes(router, &webhandler.Handler{Store: store, Logins: logins, Registrations: registrations})
+	return router
+}
 
+// registerAPIRoutes mounts the JSON API: a group of routes for each kind of client.
+func registerAPIRoutes(api *gin.RouterGroup, h *handler.API) {
 	// Public: catalog reads, registration and login.
-	api.GET("/books", bookHandler.List)
-	api.GET("/books/:id", bookHandler.Get)
-	api.GET("/books/:id/copies", copyHandler.List)
-	api.GET("/books/:id/availability", copyHandler.Availability)
-	api.GET("/categories", categoryHandler.List)
-	api.GET("/categories/:id", categoryHandler.Get)
-	api.GET("/authors", authorHandler.List)
-	api.GET("/authors/:id", authorHandler.Get)
-	api.POST("/auth/register", authHandler.Register)
-	api.POST("/auth/login", authHandler.Login)
+	api.GET("/books", h.ListBooks)
+	api.GET("/books/:id", h.GetBook)
+	api.GET("/books/:id/copies", h.ListCopies)
+	api.GET("/books/:id/availability", h.GetAvailability)
+	api.GET("/categories", h.ListCategories)
+	api.GET("/categories/:id", h.GetCategory)
+	api.GET("/authors", h.ListAuthors)
+	api.GET("/authors/:id", h.GetAuthor)
+	api.POST("/auth/register", h.Register)
+	api.POST("/auth/login", h.Login)
 
 	// Any signed-in user. The role comes from the database, not from the token.
-	signedIn := api.Group("", middleware.AuthMiddleware(users))
-	signedIn.GET("/me/loans", loanHandler.Mine)
+	signedIn := api.Group("", middleware.AuthMiddleware(h.Store))
+	signedIn.GET("/me/loans", h.MyLoans)
 
 	// Librarian or admin: every change of the catalog, and the loans.
 	staff := signedIn.Group("", middleware.RequireRole(model.RoleLibrarian, model.RoleAdmin))
-	staff.POST("/books", bookHandler.Create)
-	staff.PUT("/books/:id", bookHandler.Update)
-	staff.DELETE("/books/:id", bookHandler.Delete)
-	staff.POST("/books/:id/copies", copyHandler.Create)
-	staff.POST("/categories", categoryHandler.Create)
-	staff.POST("/authors", authorHandler.Create)
-	staff.GET("/loans", loanHandler.List)
-	staff.POST("/loans", loanHandler.Create)
-	staff.POST("/loans/:id/return", loanHandler.Return)
+	staff.POST("/books", h.CreateBook)
+	staff.PUT("/books/:id", h.UpdateBook)
+	staff.DELETE("/books/:id", h.DeleteBook)
+	staff.POST("/books/:id/copies", h.CreateCopy)
+	staff.POST("/categories", h.CreateCategory)
+	staff.POST("/authors", h.CreateAuthor)
+	staff.GET("/loans", h.ListLoans)
+	staff.POST("/loans", h.CreateLoan)
+	staff.POST("/loans/:id/return", h.ReturnLoan)
 
 	// Admin only.
 	admin := signedIn.Group("", middleware.RequireRole(model.RoleAdmin))
-	admin.GET("/users", userHandler.List)
-	admin.PUT("/users/:id/role", userHandler.UpdateRole)
-
-	registerWebRoutes(router, &webhandler.Handler{
-		Books:         books,
-		Authors:       authors,
-		Users:         users,
-		Logins:        logins,
-		Registrations: registrations,
-	})
-	return router
+	admin.GET("/users", h.ListUsers)
+	admin.PUT("/users/:id/role", h.UpdateRole)
 }
 
 // newBaseRouter sets up middleware (with the security headers), JSON 404/405 answers,

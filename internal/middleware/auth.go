@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -10,7 +9,6 @@ import (
 
 	"libratrack/internal/apierror"
 	"libratrack/internal/auth"
-	"libratrack/internal/model"
 	"libratrack/internal/repository"
 )
 
@@ -20,17 +18,11 @@ const (
 	ContextRole   = "role"
 )
 
-// UserLoader loads the account a token belongs to and returns repository.ErrNotFound
-// for a removed one. repository.UserRepository satisfies it.
-type UserLoader interface {
-	GetByID(ctx context.Context, id int) (model.User, error)
-}
-
 // AuthMiddleware requires "Authorization: Bearer <token>" with a valid, unexpired
 // token of an existing account and stores the user id and role in the context. The
-// role is read from users on every request, not from the token, so a role change or
+// role is read from the store on every request, not from the token, so a role change or
 // a removed account takes effect at once.
-func AuthMiddleware(users UserLoader) gin.HandlerFunc {
+func AuthMiddleware(store *repository.Store) gin.HandlerFunc {
 	unauthorized := func(c *gin.Context) {
 		apierror.Write(c, http.StatusUnauthorized, apierror.CodeUnauthorized, "unauthorized")
 	}
@@ -47,7 +39,7 @@ func AuthMiddleware(users UserLoader) gin.HandlerFunc {
 			unauthorized(c)
 			return
 		}
-		user, err := users.GetByID(c.Request.Context(), claims.UserID)
+		user, err := store.User(c.Request.Context(), claims.UserID)
 		if errors.Is(err, repository.ErrNotFound) {
 			unauthorized(c)
 			return

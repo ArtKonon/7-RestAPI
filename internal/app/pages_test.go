@@ -95,16 +95,19 @@ func TestLinksLeadToEveryPage(t *testing.T) {
 // the forms have the same ones and show the stored values.
 func TestFormsSendWhatTheServerReads(t *testing.T) {
 	p, librarian := newLibrary(t, 1)
-	for _, form := range []struct{ token, path, action, fields string }{
-		{"", "/login?next=/authors", "/login", "email=&next=%2Fauthors&password="},
-		{"", "/register?next=/authors", "/register", "email=&next=%2Fauthors&password=&password_confirm="},
-		{librarian, "/books/new", "/books", "author=&category=&isbn=&price=&status=available&title="},
-		{librarian, "/books/1/edit", "/books/1", "author=Author+001&category=Fiction&isbn=Book+001&price=&status=available&title=Book+001"},
-		{librarian, "/authors/1/edit", "/authors/1", "bio=&name=Author+001"},
+	for _, form := range []struct{ token, path, heading, action, fields string }{
+		{"", "/login?next=/authors", "Sign in", "/login", "email=&next=%2Fauthors&password="},
+		{"", "/register?next=/authors", "Create account", "/register", "email=&next=%2Fauthors&password=&password_confirm="},
+		{librarian, "/books/new", "Create book", "/books", "author=&category=&isbn=&price=&status=available&title="},
+		{librarian, "/books/1/edit", "Edit book", "/books/1", "author=Author+001&category=Fiction&isbn=Book+001&price=&status=available&title=Book+001"},
+		{librarian, "/authors/1/edit", "Edit author", "/authors/1", "bio=&name=Author+001"},
 	} {
 		page := p.open(form.token, form.path).Body.String()
 		if fields := filled(page).Encode(); fields != form.fields {
 			t.Errorf("%s: the form sends %s, want %s", form.path, fields, form.fields)
+		}
+		if !strings.Contains(page, "<h1>"+form.heading+"</h1>") {
+			t.Errorf("%s: the page has no heading %q", form.path, form.heading)
 		}
 		// With GET the values, a password too, would be in the address.
 		if !strings.Contains(page, `method="post" action="`+form.action+`"`) {
@@ -123,10 +126,10 @@ func TestBookFormsSaveEveryField(t *testing.T) {
 	for i, path := range []string{"/books/1", "/books"} {
 		id := i + 1
 		isbn := fmt.Sprintf("978013419044%d", id)
-		form := bookForm("The Go Programming Language", isbn, "Donovan, Alan\r\nKernighan, Brian")
+		form := bookForm("The Go Programming Language", isbn, " Donovan, Alan\r\n\r\nKernighan, Brian \r\n")
 		form.Set("category", "Programming")
 		form.Set("status", "checked_out")
-		form.Set("price", "39.5")
+		form.Set("price", " 39.5 ")
 		if res := p.submit(librarian, path, form); res.Code != http.StatusSeeOther {
 			t.Fatalf("%s: status %d, want 303: %s", path, res.Code, res.Body.String())
 		}
@@ -148,8 +151,8 @@ func TestBookFormsSaveEveryField(t *testing.T) {
 // nor what it does not show (the year and the description).
 func TestSavingAnUnchangedFormKeepsTheBook(t *testing.T) {
 	p, librarian := newLibrary(t, 0)
-	p.addBook("Commas", "Orwell,George", "King, Stephen")
-	p.want(200, librarian, "PUT", "/books/1", `{"title":"1984","isbn":"9780451524935","category_id":1,"author_ids":[1,2],
+	p.addBook("Commas", "Orwell,George", "King, Stephen", "Strugatsky\nBrothers") // the API accepts a line break in a name
+	p.want(200, librarian, "PUT", "/books/1", `{"title":"1984","isbn":"9780451524935","category_id":1,"author_ids":[1,2,3],
 		"status":"checked_out","price":39.5,"published_year":1949,"description":"Classic dystopian novel."}`, nil)
 	var before, after map[string]any
 	p.want(200, "", "GET", "/books/1", "", &before)
@@ -185,7 +188,7 @@ func TestBookFormsRejectInvalidValuesAndKeepInput(t *testing.T) {
 		{"price is not a number", "price", "NaN", "Price must be"},
 		{"long title", "title", long, "Title must be at most 255 characters long."},
 		{"long isbn", "isbn", long[:65], "ISBN must be at most 64 characters long."},
-		{"long name of the second author", "author", "Frank Herbert\r\n" + long, "Author name must be at most 255 characters long."},
+		{"long name of the second author", "author", "Frank Herbert\r\n" + long, "Author must be at most 255 characters long."},
 		{"long category", "category", long, "Category must be at most 255 characters long."},
 		{"null character", "title", "Du\x00ne", "Title must not contain a null character."},
 		{"invalid UTF-8", "category", "\xff", "Category must be valid UTF-8 text."},
@@ -211,8 +214,10 @@ func TestBookFormsRejectInvalidValuesAndKeepInput(t *testing.T) {
 		t.Fatalf("an invalid form must not create a book: %s", list)
 	}
 
-	if res := p.submit(librarian, "/books", valid); res.Code != http.StatusSeeOther {
-		t.Fatalf("the valid form: status %d, want 303; %s", res.Code, res.Body.String())
+	saved := p.submit(librarian, "/books", valid)
+	_, id, _ := strings.Cut(saved.Header().Get("Location"), "#book-row-")
+	if saved.Code != http.StatusSeeOther || id == "" {
+		t.Fatalf("the valid form: status %d, want 303 to the row of the book; %s", saved.Code, saved.Body.String())
 	}
 	again := p.submit(librarian, "/books", bookForm("Second Dune", "9780441172719", "Frank Herbert"))
 	if body := again.Body.String(); again.Code != http.StatusConflict || !strings.Contains(body, "A book with this ISBN already exists.") || !strings.Contains(body, `value="Second Dune"`) {
@@ -220,9 +225,9 @@ func TestBookFormsRejectInvalidValuesAndKeepInput(t *testing.T) {
 	}
 
 	// The form of a stored book comes back for the same book, which stays as it was.
-	changed := p.submit(librarian, "/books/1", bookForm(" ", "changed", "Frank Herbert"))
-	if changed.Code != http.StatusUnprocessableEntity || !strings.Contains(changed.Body.String(), `action="/books/1"`) {
-		t.Fatalf("no title: status %d, want 422 with the form of the book 1; %s", changed.Code, changed.Body.String())
+	changed := p.submit(librarian, "/books/"+id, bookForm(" ", "changed", "Frank Herbert"))
+	if changed.Code != http.StatusUnprocessableEntity || !strings.Contains(changed.Body.String(), `action="/books/`+id+`"`) {
+		t.Fatalf("no title: status %d, want 422 with the form of the book %s; %s", changed.Code, id, changed.Body.String())
 	}
 	if list := p.open("", "/books").Body.String(); !strings.Contains(list, "<td>Dune</td><td>9780441172719</td>") {
 		t.Fatalf("an invalid form must not change the book: %s", list)

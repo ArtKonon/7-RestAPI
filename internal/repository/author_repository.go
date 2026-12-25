@@ -2,127 +2,83 @@ package repository
 
 import (
 	"context"
-	"math"
-	"strings"
-	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"libratrack/internal/model"
 )
 
-// AuthorFilter narrows ListWithBooks. Zero values mean "no restriction".
+// AuthorFilter selects a page of the authors who have books. An empty Search does not
+// filter.
 type AuthorFilter struct {
-	// Search is a case-insensitive substring of the name, the bio or a book title.
+	// Search is a part of the name, of the bio or of a book title, in any case.
 	Search string
 	Offset int
-	// Limit is the page size; 0 means no limit.
-	Limit int
-	// BookLimit is how many books to load for every author; 0 means all.
+	Limit  int
+	// BookLimit is how many books to load for every author.
 	BookLimit int
 }
 
-// AuthorRepository stores authors. Names are not unique: two authors may share one.
-type AuthorRepository interface {
-	// Create inserts author and fills its id.
-	Create(ctx context.Context, author *model.Author) error
-	List(ctx context.Context) ([]model.Author, error)
-	GetByID(ctx context.Context, id int) (model.Author, error)
-	// Update sets the name and the bio of one author. A nil or blank bio removes the
-	// biography.
-	Update(ctx context.Context, id int, name string, bio *string) error
-	// ListWithBooks returns the authors with at least one book that match filter, ordered
-	// by id. Author.Books holds the id and the title of the books, ordered by title.
-	ListWithBooks(ctx context.Context, filter AuthorFilter) ([]model.Author, error)
-	// Position returns the place of an author in the unfiltered ListWithBooks, starting
-	// at 1.
-	Position(ctx context.Context, id int) (int, error)
-}
-
-type gormAuthorRepository struct {
-	db *gorm.DB
-}
-
-// NewAuthorRepository returns the PostgreSQL implementation of AuthorRepository.
-func NewAuthorRepository(db *gorm.DB) AuthorRepository {
-	return &gormAuthorRepository{db: db}
-}
-
-func (r *gormAuthorRepository) Create(ctx context.Context, author *model.Author) error {
-	author.Bio = normalizeBio(author.Bio)
-	return translate(r.db.WithContext(ctx).Omit(clause.Associations).Create(author).Error)
-}
-
-func (r *gormAuthorRepository) List(ctx context.Context) ([]model.Author, error) {
-	out := make([]model.Author, 0)
-	if err := r.db.WithContext(ctx).Order("id").Find(&out).Error; err != nil {
-		return nil, translate(err)
+// CreateAuthor stores an author.
+func (s *Store) CreateAuthor(ctx context.Context, author model.Author) (model.Author, error) {
+	if err := author.Normalize(); err != nil {
+		return model.Author{}, invalid(err)
 	}
-	return out, nil
+	err := s.db.WithContext(ctx).Create(&author).Error
+	return author, translate(err)
 }
 
-func (r *gormAuthorRepository) GetByID(ctx context.Context, id int) (model.Author, error) {
-	var author model.Author
-	if err := r.db.WithContext(ctx).First(&author, id).Error; err != nil {
-		return model.Author{}, translate(err)
+// UpdateAuthor replaces the name and the bio of one author.
+func (s *Store) UpdateAuthor(ctx context.Context, id int, author model.Author) error {
+	if err := author.Normalize(); err != nil {
+		return invalid(err)
 	}
-	return author, nil
+	// Select writes an empty bio too.
+	result := s.db.WithContext(ctx).Model(&model.Author{}).Where("id = ?", id).Select("full_name", "bio").Updates(author)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return notFound("author")
+	}
+	return translate(result.Error)
 }
 
-func (r *gormAuthorRepository) Update(ctx context.Context, id int, name string, bio *string) error {
-	result := r.db.WithContext(ctx).Model(&model.Author{}).Where("id = ?", id).Updates(map[string]any{
-		"full_name":  name,
-		"bio":        normalizeBio(bio),
-		"updated_at": time.Now(),
-	})
-	if result.Error != nil {
-		return translate(result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
+// Author returns one author without the books.
+func (s *Store) Author(ctx context.Context, id int) (model.Author, error) {
+	return one[model.Author](s.db.WithContext(ctx).Where("id = ?", id), notFound("author"))
 }
 
-// authorHasBooks selects the authors that ListWithBooks shows.
-const authorHasBooks = "EXISTS (SELECT 1 FROM book_authors ba WHERE ba.author_id = authors.id)"
+// Authors returns every author without the books, ordered by id.
+func (s *Store) Authors(ctx context.Context) ([]model.Author, error) {
+	return all[model.Author](s.db.WithContext(ctx).Order("id"))
+}
 
-func (r *gormAuthorRepository) ListWithBooks(ctx context.Context, filter AuthorFilter) ([]model.Author, error) {
-	db := r.db.WithContext(ctx)
-	query := db.Where(authorHasBooks).Order("authors.id")
-	if pattern := likePattern(filter.Search); pattern != "" {
-		query = query.Where(`(LOWER(authors.full_name) LIKE ? OR LOWER(authors.bio) LIKE ?
+// hasBooks selects the authors that AuthorsWithBooks shows.
+const hasBooks = "EXISTS (SELECT 1 FROM book_authors ba WHERE ba.author_id = authors.id)"
+
+// AuthorsWithBooks returns a page of the authors who have books, ordered by id.
+// Author.Books holds the id and the title of the first books, ordered by title.
+func (s *Store) AuthorsWithBooks(ctx context.Context, filter AuthorFilter) ([]model.Author, error) {
+	db := s.db.WithContext(ctx)
+	query := db.Where(hasBooks).Order("id").Offset(filter.Offset).Limit(filter.Limit)
+	if filter.Search != "" {
+		pattern := likePattern(filter.Search)
+		query = query.Where(`(LOWER(full_name) LIKE ? OR LOWER(bio) LIKE ?
 			OR EXISTS (SELECT 1 FROM book_authors ba JOIN books b ON b.id = ba.book_id
 				WHERE ba.author_id = authors.id AND LOWER(b.title) LIKE ?))`, pattern, pattern, pattern)
 	}
-
-	authors := make([]model.Author, 0)
-	if err := window(query, filter.Offset, filter.Limit).Find(&authors).Error; err != nil {
-		return nil, translate(err)
+	authors, err := all[model.Author](query)
+	if err != nil {
+		return nil, err
 	}
-	if err := loadTitles(db, authors, filter.BookLimit); err != nil {
-		return nil, translate(err)
-	}
-	return authors, nil
+	return authors, translate(loadTitles(db, authors, filter.BookLimit))
 }
 
 // loadTitles fills Author.Books with one query. It numbers the books of every author, so
-// the limit works for each author; a Preload would read all books of all authors.
+// the limit works for each of them; a Preload would read all books of all authors.
 func loadTitles(db *gorm.DB, authors []model.Author, limit int) error {
-	if len(authors) == 0 {
-		return nil
-	}
-	if limit <= 0 {
-		limit = math.MaxInt
-	}
 	ids := make([]int, len(authors))
-	byID := make(map[int]*model.Author, len(authors))
-	for i := range authors {
-		ids[i] = authors[i].ID
-		byID[authors[i].ID] = &authors[i]
+	for i, author := range authors {
+		ids[i] = author.ID
 	}
-
 	var rows []struct {
 		AuthorID int
 		ID       int
@@ -136,29 +92,21 @@ func loadTitles(db *gorm.DB, authors []model.Author, limit int) error {
 			WHERE ba.author_id IN ?) numbered
 		WHERE place <= ?
 		ORDER BY author_id, place`, ids, limit).Scan(&rows).Error
-	if err != nil {
-		return err
-	}
+
+	books := map[int][]model.Book{}
 	for _, row := range rows {
-		author := byID[row.AuthorID]
-		author.Books = append(author.Books, model.Book{ID: row.ID, Title: row.Title})
+		books[row.AuthorID] = append(books[row.AuthorID], model.Book{ID: row.ID, Title: row.Title})
 	}
-	return nil
+	for i := range authors {
+		authors[i].Books = books[authors[i].ID]
+	}
+	return err
 }
 
-func (r *gormAuthorRepository) Position(ctx context.Context, id int) (int, error) {
+// AuthorPosition returns the place of an author in the list of all authors who have
+// books, starting at 1.
+func (s *Store) AuthorPosition(ctx context.Context, id int) (int, error) {
 	var position int64
-	err := r.db.WithContext(ctx).Model(&model.Author{}).Where(authorHasBooks).Where("authors.id <= ?", id).Count(&position).Error
+	err := s.db.WithContext(ctx).Model(&model.Author{}).Where(hasBooks).Where("id <= ?", id).Count(&position).Error
 	return int(position), translate(err)
-}
-
-func normalizeBio(bio *string) *string {
-	if bio == nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(*bio)
-	if trimmed == "" {
-		return nil
-	}
-	return &trimmed
 }

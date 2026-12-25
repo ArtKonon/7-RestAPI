@@ -21,13 +21,13 @@ import (
 // that the operator knows the account; the log names it, so a mistake can be noticed.
 // For an account that is admin already, the log says when password is not its password:
 // a new ADMIN_PASSWORD does not change the password of the account.
-func EnsureAdmin(ctx context.Context, users repository.UserRepository, email, password string) error {
+func EnsureAdmin(ctx context.Context, store *repository.Store, email, password string) error {
 	email, err := auth.NormalizeEmail(email)
 	if err != nil {
 		return fmt.Errorf("admin email: %w", err)
 	}
 
-	user, err := users.GetByEmail(ctx, email)
+	user, err := store.UserByEmail(ctx, email)
 	switch {
 	case errors.Is(err, repository.ErrNotFound):
 		if err := auth.ValidatePassword(password); err != nil {
@@ -37,7 +37,8 @@ func EnsureAdmin(ctx context.Context, users repository.UserRepository, email, pa
 		if err != nil {
 			return err
 		}
-		return users.Create(ctx, &model.User{Email: email, PasswordHash: hash, Role: model.RoleAdmin})
+		_, err = store.CreateUser(ctx, model.User{Email: email, PasswordHash: hash, Role: model.RoleAdmin})
+		return err
 	case err != nil:
 		return err
 	case user.Role == model.RoleAdmin:
@@ -56,6 +57,6 @@ func EnsureAdmin(ctx context.Context, users repository.UserRepository, email, pa
 			"If the account is yours, set ADMIN_PASSWORD to its password or leave it empty. "+
 			"Otherwise use another ADMIN_EMAIL", account)
 	}
-	_, err = users.UpdateRole(ctx, user.ID, model.RoleAdmin)
+	_, err = store.UpdateRole(ctx, user.ID, model.RoleAdmin)
 	return err
 }

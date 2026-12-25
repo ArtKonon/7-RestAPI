@@ -10,36 +10,41 @@ func TestText(t *testing.T) {
 		name  string
 		value string
 		max   int
-		want  string // the start of the error, or "" for a valid value
+		want  string // "" for a valid value
 	}{
 		{name: "empty", value: "", max: 5},
 		{name: "exactly the limit", value: "abcde", max: 5},
 		{name: "characters count, not bytes", value: strings.Repeat("\u00e9", 5), max: 5},
 		{name: "no limit", value: strings.Repeat("x", 100000), max: 0},
-		{name: "one over the limit", value: "abcdef", max: 5, want: "must be at most 5 characters"},
-		{name: "null character", value: "a\x00b", max: 5, want: "must not contain a null"},
-		{name: "invalid UTF-8", value: "a\xff", max: 5, want: "must be valid UTF-8"},
+		{name: "one over the limit", value: "abcdef", max: 5, want: "title must be at most 5 characters long"},
+		{name: "null character", value: "a\x00b", max: 5, want: "title must not contain a null character"},
+		{name: "invalid UTF-8", value: "a\xff", max: 5, want: "title must be valid UTF-8 text"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := Text(tt.value, tt.max)
-			if tt.want == "" {
-				if err != nil {
-					t.Fatalf("Text = %v, want nil", err)
-				}
-				return
-			}
-			if err == nil || !strings.HasPrefix(err.Error(), tt.want) {
-				t.Fatalf("Text = %v, want an error that starts with %q", err, tt.want)
+			if got := textOf(Text("title", tt.value, tt.max)); got != tt.want {
+				t.Fatalf("Text = %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestYear(t *testing.T) {
-	for year, valid := range map[int]bool{MinYear: true, 1999: true, MaxYear: true, 0: false, -1: false, MaxYear + 1: false, 99999999999: false} {
-		if err := Year(year); (err == nil) != valid {
-			t.Errorf("Year(%d) = %v, want valid = %v", year, err, valid)
+func TestRequired(t *testing.T) {
+	for raw, want := range map[string]string{
+		" ab\n":    "", // the spaces around a text do not count
+		" \t\n":    "title is required",
+		" abcdef ": "title must be at most 5 characters long",
+	} {
+		value := raw
+		if got := textOf(Required("title", &value, 5)); got != want || value != strings.TrimSpace(raw) {
+			t.Errorf("Required(%q) = %q and the value %q, want %q and the trimmed text", raw, got, value, want)
 		}
 	}
+}
+
+func textOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

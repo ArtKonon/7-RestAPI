@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/a-h/templ"
 
+	"libratrack/internal/apierror"
 	"libratrack/internal/ratelimit"
 	"libratrack/internal/repository"
 	pages "libratrack/web/templates/pages"
@@ -16,9 +18,7 @@ import (
 
 // Handler serves the HTML pages. app.NewRouterWithDB fills every field.
 type Handler struct {
-	Books   repository.BookRepository
-	Authors repository.AuthorRepository
-	Users   repository.UserRepository
+	Store *repository.Store
 	// Logins and Registrations are the limiters of the JSON API, so both entry points
 	// count the same attempts.
 	Logins        *ratelimit.LoginLimiter
@@ -65,7 +65,7 @@ func (h *Handler) renderPage(w http.ResponseWriter, r *http.Request, full, parti
 func (h *Handler) renderComponent(w http.ResponseWriter, r *http.Request, component templ.Component, status int) {
 	var buf bytes.Buffer
 	if err := component.Render(r.Context(), &buf); err != nil {
-		serverError(w, err)
+		sendError(w, err)
 		return
 	}
 	w.Header().Add("Vary", "HX-Request")
@@ -74,7 +74,25 @@ func (h *Handler) renderComponent(w http.ResponseWriter, r *http.Request, compon
 	_, _ = buf.WriteTo(w)
 }
 
-func serverError(w http.ResponseWriter, err error) {
-	log.Printf("web: %v", err)
-	http.Error(w, "internal server error", http.StatusInternalServerError)
+// explain returns what a page says about err, and the status of the page. The store has a
+// text for everything that the user can correct, such as "title is required"; here it
+// becomes a sentence. Any other error is a failure of the server: the details go only to
+// the log. Without an error the page says nothing.
+func explain(err error) (message string, status int) {
+	if err == nil {
+		return "", http.StatusOK
+	}
+	status, _ = apierror.Status(err)
+	if status == http.StatusInternalServerError {
+		log.Printf("web: %v", err)
+		return "internal server error", status
+	}
+	message = err.Error()
+	return strings.ToUpper(message[:1]) + message[1:] + ".", status
+}
+
+// sendError answers with a plain text that explains err.
+func sendError(w http.ResponseWriter, err error) {
+	message, status := explain(err)
+	http.Error(w, message, status)
 }

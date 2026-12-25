@@ -1,14 +1,23 @@
 package handler
 
 import (
-	"math"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 )
 
-func TestParseID(t *testing.T) {
+// requestTo returns the context of one request and the recorder of its answer.
+func requestTo(target string) (*gin.Context, *httptest.ResponseRecorder) {
+	gin.SetMode(gin.TestMode)
+	res := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(res)
+	c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+	return c, res
+}
+
+func TestPathID(t *testing.T) {
 	tests := []struct {
 		raw    string
 		want   int
@@ -27,27 +36,34 @@ func TestParseID(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.raw, func(t *testing.T) {
-			got, ok := parseID(tt.raw)
+			c, res := requestTo("/")
+			c.AddParam("id", tt.raw)
+			got, ok := pathID(c)
 			if ok != tt.wantOK || (ok && got != tt.want) {
-				t.Fatalf("parseID(%q) = %d, %v; want %d, %v", tt.raw, got, ok, tt.want, tt.wantOK)
+				t.Fatalf("pathID(%q) = %d, %v; want %d, %v", tt.raw, got, ok, tt.want, tt.wantOK)
+			}
+			if !ok && (res.Code != http.StatusBadRequest || errorCode(t, res) != "invalid_id") {
+				t.Fatalf("pathID(%q) answers %d %s; want 400 invalid_id", tt.raw, res.Code, res.Body.String())
 			}
 		})
 	}
 }
 
-func TestParsePagination(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+func TestPagination(t *testing.T) {
 	tests := []struct {
-		query  string
-		want   pageWindow
-		wantOK bool
+		query         string
+		offset, limit int
+		wantOK        bool
 	}{
-		{query: "", want: pageWindow{Offset: 0, Limit: 10}, wantOK: true},
-		{query: "?page=3&limit=20", want: pageWindow{Offset: 40, Limit: 20}, wantOK: true},
-		{query: "?limit=1000", want: pageWindow{Offset: 0, Limit: 100}, wantOK: true},
-		{query: "?page=9223372036854775807", want: pageWindow{Limit: 10, Empty: true}, wantOK: true},
-		{query: "?page=99999999999999999999", want: pageWindow{Limit: 10, Empty: true}, wantOK: true},
-		{query: "?limit=99999999999999999999", want: pageWindow{Offset: 0, Limit: 100}, wantOK: true},
+		{query: "", offset: 0, limit: 10, wantOK: true},
+		{query: "?page=&limit=", offset: 0, limit: 10, wantOK: true},
+		{query: "?page=3&limit=20", offset: 40, limit: 20, wantOK: true},
+		{query: "?limit=1000", offset: 0, limit: 100, wantOK: true},
+		{query: "?limit=99999999999999999999", offset: 0, limit: 100, wantOK: true},
+		// The offset of a huge page stays below 9223372036854775807, the largest int.
+		{query: "?page=9223372036854775807", offset: 922337203685477570, limit: 10, wantOK: true},
+		{query: "?page=9223372036854775807&limit=100", offset: 9223372036854775700, limit: 100, wantOK: true},
+		{query: "?page=99999999999999999999", offset: 922337203685477570, limit: 10, wantOK: true},
 		{query: "?page=0"},
 		{query: "?page=-1"},
 		{query: "?page=-99999999999999999999"},
@@ -57,15 +73,14 @@ func TestParsePagination(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.query, func(t *testing.T) {
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest("GET", "/api/v1/books"+tt.query, nil)
-			got, ok := parsePagination(c)
-			if ok != tt.wantOK || got != tt.want {
-				t.Fatalf("parsePagination(%q) = %+v, %v; want %+v, %v", tt.query, got, ok, tt.want, tt.wantOK)
+			c, res := requestTo("/api/v1/books" + tt.query)
+			offset, limit, ok := pagination(c)
+			if ok != tt.wantOK || offset != tt.offset || limit != tt.limit {
+				t.Fatalf("pagination(%q) = %d, %d, %v; want %d, %d, %v", tt.query, offset, limit, ok, tt.offset, tt.limit, tt.wantOK)
+			}
+			if !ok && (res.Code != http.StatusBadRequest || errorCode(t, res) != "invalid_pagination") {
+				t.Fatalf("pagination(%q) answers %d %s; want 400 invalid_pagination", tt.query, res.Code, res.Body.String())
 			}
 		})
-	}
-	if _, ok := positiveInt("9223372036854775807", 1); !ok {
-		t.Fatalf("math.MaxInt64 (%d) must be a valid page", int64(math.MaxInt64))
 	}
 }

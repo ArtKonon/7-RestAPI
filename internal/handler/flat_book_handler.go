@@ -14,7 +14,7 @@ import (
 
 // FlatBookHandler serves the course contract of /api/v1/books (docs/assignment.md): author
 // and category are plain strings, and the books are kept in memory. Only app.NewRouter uses
-// it, for the course autotests; the server runs BookHandler on PostgreSQL.
+// it, for the course autotests; the server runs API on PostgreSQL.
 //
 // Every request holds the lock until its answer is written, so no request reads a book
 // while another one changes it. That is the simplest safe rule, and it is fast enough for
@@ -52,8 +52,7 @@ type flatBook struct {
 // one is rejected. On failure it writes a 422 and returns false.
 func readFlatFields(c *gin.Context) (flatFields, bool) {
 	var fields flatFields
-	if err := decodeJSON(c, &fields); err != nil {
-		validationError(c, "request body must be a JSON object with fields of the right types")
+	if !decode(c, &fields) {
 		return flatFields{}, false
 	}
 	for _, required := range []struct{ name, value string }{
@@ -94,9 +93,8 @@ func (h *FlatBookHandler) Create(c *gin.Context) {
 
 // Get handles GET /api/v1/books/{id}.
 func (h *FlatBookHandler) Get(c *gin.Context) {
-	id, ok := parseID(c.Param("id"))
+	id, ok := pathID(c)
 	if !ok {
-		invalidIDError(c)
 		return
 	}
 	h.mu.RLock()
@@ -108,9 +106,8 @@ func (h *FlatBookHandler) Get(c *gin.Context) {
 
 // List handles GET /api/v1/books?page=&limit=&category=. An empty category means no filter.
 func (h *FlatBookHandler) List(c *gin.Context) {
-	window, ok := parsePagination(c)
+	offset, limit, ok := pagination(c)
 	if !ok {
-		invalidPaginationError(c)
 		return
 	}
 	category := c.Query("category")
@@ -122,11 +119,8 @@ func (h *FlatBookHandler) List(c *gin.Context) {
 			matches = append(matches, book)
 		}
 	}
-	from := min(window.Offset, len(matches))
-	if window.Empty {
-		from = len(matches)
-	}
-	to := min(from+window.Limit, len(matches))
+	from := min(offset, len(matches))
+	to := min(from+limit, len(matches))
 	c.JSON(http.StatusOK, matches[from:to])
 }
 
@@ -134,9 +128,8 @@ func (h *FlatBookHandler) List(c *gin.Context) {
 // fields become null. Checks run in the order of the contract: id (400), body (422),
 // existence (404).
 func (h *FlatBookHandler) Update(c *gin.Context) {
-	id, ok := parseID(c.Param("id"))
+	id, ok := pathID(c)
 	if !ok {
-		invalidIDError(c)
 		return
 	}
 	fields, ok := readFlatFields(c)
@@ -154,9 +147,8 @@ func (h *FlatBookHandler) Update(c *gin.Context) {
 
 // Delete handles DELETE /api/v1/books/{id}.
 func (h *FlatBookHandler) Delete(c *gin.Context) {
-	id, ok := parseID(c.Param("id"))
+	id, ok := pathID(c)
 	if !ok {
-		invalidIDError(c)
 		return
 	}
 	h.mu.Lock()

@@ -59,7 +59,7 @@ func run() error {
 	defer stop()
 
 	if cfg.AdminEmail != "" {
-		err := app.EnsureAdmin(ctx, repository.NewUserRepository(db), cfg.AdminEmail, cfg.AdminPassword)
+		err := app.EnsureAdmin(ctx, repository.NewStore(db), cfg.AdminEmail, cfg.AdminPassword)
 		if err != nil {
 			return fmt.Errorf("ensure admin account: %w", err)
 		}

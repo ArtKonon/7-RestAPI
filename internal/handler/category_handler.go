@@ -6,68 +6,32 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"libratrack/internal/model"
-	"libratrack/internal/repository"
-	"libratrack/internal/validate"
 )
 
-// CategoryHandler serves /api/v1/categories.
-type CategoryHandler struct {
-	categories repository.CategoryRepository
-}
-
-// NewCategoryHandler returns a handler backed by categories.
-func NewCategoryHandler(categories repository.CategoryRepository) *CategoryHandler {
-	return &CategoryHandler{categories: categories}
-}
-
-var categoryMessages = errorMessages{
-	NotFound: "category not found",
-	Conflict: "category already exists",
-}
-
-// Create handles POST /api/v1/categories. Names are unique ignoring case (409).
-func (h *CategoryHandler) Create(c *gin.Context) {
+// CreateCategory handles POST /api/v1/categories. Names are unique ignoring case (409).
+func (a *API) CreateCategory(c *gin.Context) {
 	var req struct {
-		Name *string `json:"name"`
+		Name string `json:"name"`
 	}
-	if err := decodeJSON(c, &req); err != nil {
-		validationError(c, "invalid request body")
+	if !decode(c, &req) {
 		return
 	}
-	name, err := requiredText("name", req.Name, validate.MaxNameLength)
-	if err != nil {
-		validationError(c, err.Error())
-		return
-	}
-	category := model.Category{Name: name}
-	if err := h.categories.Create(c.Request.Context(), &category); err != nil {
-		writeRepoError(c, err, categoryMessages)
-		return
-	}
-	c.JSON(http.StatusCreated, category)
+	category, err := a.Store.CreateCategory(c.Request.Context(), model.Category{Name: req.Name})
+	answer(c, http.StatusCreated, category, err)
 }
 
-// List handles GET /api/v1/categories.
-func (h *CategoryHandler) List(c *gin.Context) {
-	categories, err := h.categories.List(c.Request.Context())
-	if err != nil {
-		writeRepoError(c, err, categoryMessages)
-		return
-	}
-	c.JSON(http.StatusOK, categories)
+// ListCategories handles GET /api/v1/categories.
+func (a *API) ListCategories(c *gin.Context) {
+	categories, err := a.Store.Categories(c.Request.Context())
+	answer(c, http.StatusOK, categories, err)
 }
 
-// Get handles GET /api/v1/categories/{id}.
-func (h *CategoryHandler) Get(c *gin.Context) {
-	id, ok := parseID(c.Param("id"))
+// GetCategory handles GET /api/v1/categories/{id}.
+func (a *API) GetCategory(c *gin.Context) {
+	id, ok := pathID(c)
 	if !ok {
-		invalidIDError(c)
 		return
 	}
-	category, err := h.categories.GetByID(c.Request.Context(), id)
-	if err != nil {
-		writeRepoError(c, err, categoryMessages)
-		return
-	}
-	c.JSON(http.StatusOK, category)
+	category, err := a.Store.Category(c.Request.Context(), id)
+	answer(c, http.StatusOK, category, err)
 }

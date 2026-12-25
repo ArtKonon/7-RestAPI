@@ -156,8 +156,7 @@ func TestPostgresAPI_LoanCycle(t *testing.T) {
 	if loan.UserID != readerID || loan.CopyID != item.ID || loan.ReturnedAt != nil {
 		t.Fatalf("the new loan is %+v, want copy %d for user %d", loan, item.ID, readerID)
 	}
-	p.want(409, staff, "POST", "/loans", lend, nil)
-	p.want(409, staff, "DELETE", bookPath, "", nil)
+	p.refuses(staff, 409, "conflict", request{"POST", "/loans", lend, "not available"}, request{"DELETE", bookPath, "", "on loan"})
 	var availability struct {
 		Available int `json:"available_copies"`
 	}
@@ -183,7 +182,7 @@ func TestPostgresAPI_LoanCycle(t *testing.T) {
 	}
 	back := fmt.Sprintf("/loans/%d/return", active[0].ID)
 	p.want(200, staff, "POST", back, "", nil)
-	p.want(409, staff, "POST", back, "", nil)
+	p.refuses(staff, 409, "conflict", request{"POST", back, "", "already returned"})
 
 	p.want(200, staff, "GET", "/loans?active=true&inventory_no=CYCLE-1", "", &active)
 	var history []loanRow
@@ -223,5 +222,5 @@ func TestRoleIsReadOnEveryRequest(t *testing.T) {
 		}
 		p.want(403, session.Token, "PUT", role(user.ID), `{"role":"admin"}`, nil)
 	}
-	p.want(409, admin, "PUT", role(adminID), `{"role":"reader"}`, nil)
+	p.refuses(admin, 409, "conflict", request{"PUT", role(adminID), `{"role":"reader"}`, "last administrator"})
 }

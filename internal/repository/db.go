@@ -1,4 +1,5 @@
-// Package repository stores the library in PostgreSQL: one store for each kind of record.
+// Package repository keeps the library in PostgreSQL. All of it is behind one type, Store;
+// its methods are in the file of the record that they serve.
 package repository
 
 import (
@@ -55,8 +56,6 @@ func gormConfig(out io.Writer, logLevel string) *gorm.Config {
 			// Log $1 instead of the values: they include emails and password hashes.
 			ParameterizedQueries: true,
 		}),
-		// Constraint violations become gorm.ErrDuplicatedKey / gorm.ErrForeignKeyViolated.
-		TranslateError: true,
 		// Multi-statement writes use explicit transactions; single statements need none.
 		SkipDefaultTransaction: true,
 	}

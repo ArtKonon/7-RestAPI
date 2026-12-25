@@ -1,11 +1,12 @@
 package repository_test
 
 import (
-	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,585 +17,315 @@ import (
 	"libratrack/internal/testdb"
 )
 
-// attempt runs a call that may fail inside a savepoint. PostgreSQL aborts the whole
-// transaction after a failed statement; rolling back to the savepoint keeps it usable.
-func attempt(t *testing.T, tx *gorm.DB, call func() error) error {
+func ref(id int) model.Author         { return model.Author{ID: id} }
+func byName(name string) model.Author { return model.Author{FullName: name} }
+
+// newBook returns a valid book. Its title is its ISBN too.
+func newBook(title string, authors ...model.Author) model.Book {
+	return model.Book{Title: title, ISBN: title, Category: model.Category{Name: "Repo Test"}, Authors: authors}
+}
+
+func mustBook(t *testing.T, store *repository.Store, title string, authors ...model.Author) model.Book {
 	t.Helper()
-	if err := tx.SavePoint("attempt").Error; err != nil {
-		t.Fatalf("savepoint: %v", err)
-	}
-	err := call()
+	book, err := store.CreateBook(t.Context(), newBook(title, authors...))
 	if err != nil {
-		if rbErr := tx.RollbackTo("attempt").Error; rbErr != nil {
-			t.Fatalf("rollback to savepoint: %v", rbErr)
-		}
-	}
-	return err
-}
-
-func mustCategory(t *testing.T, tx *gorm.DB, name string) model.Category {
-	t.Helper()
-	category := model.Category{Name: name}
-	if err := repository.NewCategoryRepository(tx).Create(context.Background(), &category); err != nil {
-		t.Fatalf("create category %q: %v", name, err)
-	}
-	return category
-}
-
-func mustAuthor(t *testing.T, tx *gorm.DB, name string, bio *string) model.Author {
-	t.Helper()
-	author := model.Author{FullName: name, Bio: bio}
-	if err := repository.NewAuthorRepository(tx).Create(context.Background(), &author); err != nil {
-		t.Fatalf("create author %q: %v", name, err)
-	}
-	return author
-}
-
-func mustBook(t *testing.T, books repository.BookRepository, isbn string, categoryID int, authors ...model.Author) model.Book {
-	t.Helper()
-	book, err := books.Create(context.Background(), model.Book{
-		Title: "Book " + isbn, ISBN: isbn, CategoryID: categoryID, Authors: authors,
-	})
-	if err != nil {
-		t.Fatalf("create book %q: %v", isbn, err)
+		t.Fatalf("create the book %q: %v", title, err)
 	}
 	return book
 }
 
-func mustCopy(t *testing.T, tx *gorm.DB, bookID int, inventoryNo, status string) model.Copy {
+func mustAuthor(t *testing.T, store *repository.Store, name string, bio *string) model.Author {
 	t.Helper()
-	item := model.Copy{BookID: bookID, InventoryNo: inventoryNo, Status: status}
-	if err := repository.NewCopyRepository(tx).Create(context.Background(), &item); err != nil {
-		t.Fatalf("create copy %q: %v", inventoryNo, err)
+	author, err := store.CreateAuthor(t.Context(), model.Author{FullName: name, Bio: bio})
+	if err != nil {
+		t.Fatalf("create the author %q: %v", name, err)
+	}
+	return author
+}
+
+func mustCopy(t *testing.T, store *repository.Store, bookID int, inventoryNo, status string) model.Copy {
+	t.Helper()
+	item, err := store.CreateCopy(t.Context(), model.Copy{BookID: bookID, InventoryNo: inventoryNo, Status: status})
+	if err != nil {
+		t.Fatalf("create the copy %q: %v", inventoryNo, err)
 	}
 	return item
 }
 
-func mustUser(t *testing.T, tx *gorm.DB, email string) model.User {
+func mustUser(t *testing.T, store *repository.Store, email, role string) model.User {
 	t.Helper()
-	user := model.User{Email: email, PasswordHash: "hash", Role: model.RoleReader}
-	if err := repository.NewUserRepository(tx).Create(context.Background(), &user); err != nil {
-		t.Fatalf("create user %q: %v", email, err)
+	user, err := store.CreateUser(t.Context(), model.User{Email: email, PasswordHash: "hash", Role: role})
+	if err != nil {
+		t.Fatalf("create the user %q: %v", email, err)
 	}
 	return user
 }
 
-func ref(id int) model.Author { return model.Author{ID: id} }
+func mustLoan(t *testing.T, store *repository.Store, copyID, userID int) model.Loan {
+	t.Helper()
+	loan, err := store.CreateLoan(t.Context(), copyID, userID, time.Now().Add(24*time.Hour))
+	if err != nil {
+		t.Fatalf("lend copy %d to user %d: %v", copyID, userID, err)
+	}
+	return loan
+}
 
-func TestPostgresBookRepository_CreateWithRelations(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	books := repository.NewGormBookRepository(tx)
-	category := mustCategory(t, tx, "Repo Test Programming")
-	second := mustAuthor(t, tx, "Repo Test Kernighan", nil)
-	first := mustAuthor(t, tx, "Repo Test Donovan", nil)
+func mustReturn(t *testing.T, store *repository.Store, loan model.Loan) {
+	t.Helper()
+	returned, err := store.ReturnLoan(t.Context(), loan.ID)
+	if err != nil || returned.ID != loan.ID || returned.ReturnedAt == nil {
+		t.Fatalf("return loan %d: %+v, %v", loan.ID, returned, err)
+	}
+}
 
-	price := 39.99
-	created, err := books.Create(ctx, model.Book{
+func namesOf(authors []model.Author) []string {
+	names := make([]string, 0, len(authors))
+	for _, author := range authors {
+		names = append(names, author.FullName)
+	}
+	return names
+}
+
+// written returns the fields of a book that a client can write, as JSON.
+func written(book model.Book) string {
+	out, _ := json.Marshal([]any{
+		book.Title, book.ISBN, book.Category.Name, namesOf(book.Authors),
+		book.Status, book.PublishedYear, book.Description, book.Price,
+	})
+	return string(out)
+}
+
+func TestCreateBook(t *testing.T) {
+	store := repository.NewStore(testdb.Tx(t))
+	category, err := store.CreateCategory(t.Context(), model.Category{Name: "Repo Test Programming"})
+	if err != nil {
+		t.Fatalf("CreateCategory: %v", err)
+	}
+	first := mustAuthor(t, store, "Repo Test Kernigan", nil)
+	second := mustAuthor(t, store, "Repo Test Donovan", nil)
+	// An update moves the row, so the order in the table is not the order of the ids.
+	if err := store.UpdateAuthor(t.Context(), first.ID, byName("Repo Test Kernighan")); err != nil {
+		t.Fatalf("UpdateAuthor: %v", err)
+	}
+
+	created, err := store.CreateBook(t.Context(), model.Book{
 		Title: "The Go Programming Language", ISBN: "repo-test-001", CategoryID: category.ID,
-		Authors: []model.Author{ref(first.ID), ref(second.ID)}, Price: &price,
+		Authors: []model.Author{ref(second.ID), ref(first.ID)}, PublishedYear: new(2015), Price: new(39.99),
 	})
 	if err != nil {
-		t.Fatalf("Create: %v", err)
+		t.Fatalf("CreateBook: %v", err)
 	}
-	if created.ID == 0 || created.Status != model.BookStatusAvailable {
-		t.Fatalf("Create returned id %d and status %q", created.ID, created.Status)
+	// The status has a default, and the authors are in the order of their ids.
+	want := `["The Go Programming Language","repo-test-001","Repo Test Programming",` +
+		`["Repo Test Kernighan","Repo Test Donovan"],"available",2015,null,39.99]`
+	if got := written(created); got != want {
+		t.Fatalf("CreateBook = %s, want %s", got, want)
 	}
-	if created.Category.Name != category.Name {
-		t.Fatalf("category = %q, want %q", created.Category.Name, category.Name)
-	}
-	if len(created.Authors) != 2 || created.Authors[0].ID != second.ID || created.Authors[1].ID != first.ID {
-		t.Fatalf("authors = %+v, want ids %d and %d in id order", created.Authors, second.ID, first.ID)
-	}
-	if created.Price == nil || *created.Price != price {
-		t.Fatalf("price = %v, want %v", created.Price, price)
-	}
-
-	got, err := books.GetByID(ctx, created.ID)
-	if err != nil || got.ISBN != "repo-test-001" || len(got.Authors) != 2 {
-		t.Fatalf("GetByID = %+v, %v", got, err)
-	}
-	if _, err := books.GetByID(ctx, created.ID+1000000); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("GetByID of an unknown id: got %v, want ErrNotFound", err)
+	got, err := store.Book(t.Context(), created.ID)
+	list, listErr := store.Books(t.Context(), repository.BookFilter{Search: created.Title, Limit: 9})
+	if err := errors.Join(err, listErr); err != nil || !reflect.DeepEqual(got, created) || !reflect.DeepEqual(list, []model.Book{created}) {
+		t.Fatalf("Book = %+v and Books = %+v, %v; want %+v", got, list, err, created)
 	}
 }
 
-func TestPostgresBookRepository_ResolvesNamesAndKeepsBio(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	books := repository.NewGormBookRepository(tx)
-	bio := "Wrote about Arrakis."
-	herbert := mustAuthor(t, tx, "Repo Test Herbert", &bio)
+// A book names its category and its authors by id or by name. A known name gives the stored
+// record, and an id keeps the record even when another author has the same name.
+func TestBooksFindTheirCategoryAndAuthors(t *testing.T) {
+	store := repository.NewStore(testdb.Tx(t))
+	first := mustAuthor(t, store, "Repo Test Smith", new("A botanist."))
+	second := mustAuthor(t, store, "Repo Test Smith", nil)
 
-	created, err := books.Create(ctx, model.Book{
-		Title: "Dune", ISBN: "repo-test-010",
-		Category: model.Category{Name: "Repo Test Fiction"},
-		Authors:  []model.Author{{FullName: "Repo Test Herbert"}, {FullName: "Repo Test New Author"}},
-	})
-	if err != nil {
-		t.Fatalf("Create: %v", err)
+	herbs := mustBook(t, store, "Herbs", byName(" Repo Test Smith "), byName("Repo Test New"))
+	if !slices.Equal(namesOf(herbs.Authors), []string{"Repo Test Smith", "Repo Test New"}) || herbs.Authors[0].ID != first.ID {
+		t.Fatalf("authors %+v, want the first Smith and a new author", herbs.Authors)
 	}
-	if created.CategoryID == 0 || created.Category.Name != "Repo Test Fiction" {
-		t.Fatalf("category was not created: %+v", created.Category)
-	}
-	if len(created.Authors) != 2 || created.Authors[0].ID != herbert.ID {
-		t.Fatalf("authors = %+v, want the existing author first", created.Authors)
-	}
-	// The form sends no bio; an existing biography must stay.
-	if created.Authors[0].Bio == nil || *created.Authors[0].Bio != bio {
-		t.Fatalf("existing bio was changed: %v", created.Authors[0].Bio)
+	if bio := herbs.Authors[0].Bio; bio == nil || *bio != "A botanist." {
+		t.Fatalf("a book must not change the bio of a known author, got %v", bio)
 	}
 
-	// The category name is matched without case, so no duplicate category appears.
-	again, err := books.Create(ctx, model.Book{
-		Title: "Dune Messiah", ISBN: "repo-test-011",
-		Category: model.Category{Name: "repo test FICTION"},
-		Authors:  []model.Author{{FullName: "Repo Test Herbert"}},
-	})
-	if err != nil {
-		t.Fatalf("Create: %v", err)
+	odes := newBook("Odes", ref(second.ID), ref(second.ID))
+	odes.Category.Name = "repo TEST"
+	stored, err := store.CreateBook(t.Context(), odes)
+	if err != nil || stored.CategoryID != herbs.CategoryID {
+		t.Fatalf("category %+v, %v; want the known one: names differ only in case", stored.Category, err)
 	}
-	if again.CategoryID != created.CategoryID {
-		t.Fatalf("category id = %d, want the existing %d", again.CategoryID, created.CategoryID)
+	if len(stored.Authors) != 1 || stored.Authors[0].ID != second.ID {
+		t.Fatalf("authors %+v, want only the second Smith", stored.Authors)
 	}
 }
 
-func TestPostgresBookRepository_CreateErrors(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	books := repository.NewGormBookRepository(tx)
-	category := mustCategory(t, tx, "Repo Test Errors")
-	author := mustAuthor(t, tx, "Repo Test Error Author", nil)
-	mustBook(t, books, "repo-test-020", category.ID, ref(author.ID))
+func TestUpdateBookReplacesEveryField(t *testing.T) {
+	store := repository.NewStore(testdb.Tx(t))
+	book := mustBook(t, store, "repo-test-update", byName("Repo Test Before"))
+	full := newBook("repo-test-updated", byName("Repo Test After"))
+	full.Title, full.Category.Name, full.Status = "Updated", "Repo Test Other", model.BookStatusCheckedOut
+	full.PublishedYear, full.Description, full.Price = new(2015), new("About updates."), new(12.5)
+	plain := newBook("repo-test-plain", byName("Repo Test After")) // clears the optional fields
+	plain.Status = model.BookStatusAvailable
 
-	tests := []struct {
-		name string
-		book model.Book
-		want error
-	}{
-		{
-			name: "duplicate isbn",
-			book: model.Book{Title: "Dup", ISBN: "repo-test-020", CategoryID: category.ID, Authors: []model.Author{ref(author.ID)}},
-			want: repository.ErrConflict,
-		},
-		{
-			name: "unknown author id",
-			book: model.Book{Title: "Bad", ISBN: "repo-test-021", CategoryID: category.ID, Authors: []model.Author{ref(author.ID), ref(999999999)}},
-			want: repository.ErrInvalidReference,
-		},
-		{
-			name: "unknown category id",
-			book: model.Book{Title: "Bad", ISBN: "repo-test-022", CategoryID: 999999999, Authors: []model.Author{ref(author.ID)}},
-			want: repository.ErrInvalidReference,
-		},
-		{
-			name: "no authors",
-			book: model.Book{Title: "Bad", ISBN: "repo-test-023", CategoryID: category.ID},
-			want: repository.ErrInvalidReference,
-		},
-		{
-			name: "status outside the CHECK constraint",
-			book: model.Book{Title: "Bad", ISBN: "repo-test-024", CategoryID: category.ID, Authors: []model.Author{ref(author.ID)}, Status: "lost"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := attempt(t, tx, func() error {
-				_, err := books.Create(ctx, tt.book)
-				return err
-			})
-			if err == nil {
-				t.Fatal("Create succeeded, want an error")
-			}
-			if tt.want != nil && !errors.Is(err, tt.want) {
-				t.Fatalf("Create error = %v, want %v", err, tt.want)
-			}
-		})
-	}
-
-	// A failed create must not leave a book behind.
-	var count int64
-	if err := tx.Model(&model.Book{}).Where("isbn LIKE ?", "repo-test-02%").Count(&count).Error; err != nil {
-		t.Fatalf("count books: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("got %d books with the test isbn prefix, want 1", count)
+	for _, change := range []model.Book{full, plain} {
+		updated, err := store.UpdateBook(t.Context(), book.ID, change)
+		if err != nil || written(updated) != written(change) {
+			t.Fatalf("UpdateBook = %s, %v; want %s", written(updated), err, written(change))
+		}
+		if updated.ID != book.ID || !updated.CreatedAt.Equal(book.CreatedAt) {
+			t.Fatalf("id %d created at %v, want %d and %v", updated.ID, updated.CreatedAt, book.ID, book.CreatedAt)
+		}
 	}
 }
 
-func TestPostgresBookRepository_UpdateReplacesFieldsAndAuthors(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	books := repository.NewGormBookRepository(tx)
-	category := mustCategory(t, tx, "Repo Test Update")
-	before := mustAuthor(t, tx, "Repo Test Before", nil)
-	after := mustAuthor(t, tx, "Repo Test After", nil)
-	book := mustBook(t, books, "repo-test-030", category.ID, ref(before.ID))
+// A copy in the hands of a reader must stay on record: its book cannot be deleted. When all
+// copies are back, the book goes with its copies and their loans. The authors stay.
+func TestDeleteBook(t *testing.T) {
+	db := testdb.Schema(t)
+	store := repository.NewStore(db)
+	ctx := t.Context()
+	book := mustBook(t, store, "Lent", byName("Ann"))
+	user := mustUser(t, store, "reader@example.com", model.RoleReader)
+	mustReturn(t, store, mustLoan(t, store, mustCopy(t, store, book.ID, "LENT-1", "").ID, user.ID))
+	active := mustLoan(t, store, mustCopy(t, store, book.ID, "LENT-2", "").ID, user.ID)
 
-	price := 12.5
-	year := 2015
-	updated, err := books.Update(ctx, book.ID, model.Book{
-		Title: "Updated", ISBN: "repo-test-030", CategoryID: category.ID,
-		Authors: []model.Author{ref(after.ID)}, Status: model.BookStatusCheckedOut,
-		Price: &price, PublishedYear: &year,
-	})
-	if err != nil {
-		t.Fatalf("Update: %v", err)
+	if err := store.DeleteBook(ctx, book.ID); !errors.Is(err, repository.ErrConflict) {
+		t.Fatalf("DeleteBook with an active loan: got %v, want ErrConflict", err)
 	}
-	if updated.Title != "Updated" || updated.Status != model.BookStatusCheckedOut {
-		t.Fatalf("Update returned %+v", updated)
+	if loans, err := store.UserLoans(ctx, user.ID); err != nil || len(loans) != 2 {
+		t.Fatalf("loans after the refused DeleteBook: %+v, %v; want 2", loans, err)
 	}
-	if len(updated.Authors) != 1 || updated.Authors[0].ID != after.ID {
-		t.Fatalf("authors = %+v, want only %d", updated.Authors, after.ID)
-	}
-	if updated.Price == nil || *updated.Price != price || updated.PublishedYear == nil || *updated.PublishedYear != year {
-		t.Fatalf("price = %v, year = %v", updated.Price, updated.PublishedYear)
-	}
-	if !updated.CreatedAt.Equal(book.CreatedAt) {
-		t.Fatalf("created_at changed from %v to %v", book.CreatedAt, updated.CreatedAt)
+	// The rule is in the database, so it covers every way to lose the loan.
+	if err := db.Exec("DELETE FROM users WHERE id = ?", user.ID).Error; err == nil {
+		t.Fatal("a user with an active loan was deleted")
 	}
 
-	err = attempt(t, tx, func() error {
-		_, err := books.Update(ctx, book.ID+1000000, updated)
-		return err
-	})
-	if !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("Update of an unknown id: got %v, want ErrNotFound", err)
+	mustReturn(t, store, active)
+	if err := store.DeleteBook(ctx, book.ID); err != nil {
+		t.Fatalf("DeleteBook after every copy came back: %v", err)
 	}
-}
-
-func TestPostgresBookRepository_DeleteCascades(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	books := repository.NewGormBookRepository(tx)
-	copies := repository.NewCopyRepository(tx)
-	category := mustCategory(t, tx, "Repo Test Delete")
-	author := mustAuthor(t, tx, "Repo Test Delete Author", nil)
-	book := mustBook(t, books, "repo-test-040", category.ID, ref(author.ID))
-	mustCopy(t, tx, book.ID, "REPO-TEST-040-1", model.CopyStatusAvailable)
-
-	if err := books.Delete(ctx, book.ID); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-	if _, err := books.GetByID(ctx, book.ID); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("GetByID after Delete: got %v, want ErrNotFound", err)
-	}
-	if _, err := copies.ListByBook(ctx, book.ID); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("ListByBook after Delete: got %v, want ErrNotFound", err)
-	}
-	var left int64
-	tx.Model(&model.Copy{}).Where("book_id = ?", book.ID).Count(&left)
+	var left int
+	db.Raw(`SELECT (SELECT COUNT(*) FROM books WHERE id = @id) + (SELECT COUNT(*) FROM copies WHERE book_id = @id)
+		+ (SELECT COUNT(*) FROM book_authors WHERE book_id = @id) + (SELECT COUNT(*) FROM loans)`, map[string]any{"id": book.ID}).Scan(&left)
 	if left != 0 {
-		t.Fatalf("%d copies left after the book was deleted", left)
+		t.Fatalf("%d rows of the book are left", left)
 	}
-	tx.Table("book_authors").Where("book_id = ?", book.ID).Count(&left)
-	if left != 0 {
-		t.Fatalf("%d author links left after the book was deleted", left)
-	}
-	// The author itself stays: other books may refer to it.
-	if _, err := repository.NewAuthorRepository(tx).GetByID(ctx, author.ID); err != nil {
-		t.Fatalf("author was deleted with the book: %v", err)
-	}
-	if err := books.Delete(ctx, book.ID); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("second Delete: got %v, want ErrNotFound", err)
+	if _, err := store.Author(ctx, book.Authors[0].ID); err != nil {
+		t.Fatalf("the author went away with the book: %v", err)
 	}
 }
 
-// A copy in a reader's hands must stay on record: its book cannot be deleted. When all
-// copies are back, the book goes together with its loan history.
-func TestPostgresBookRepository_DeleteKeepsActiveLoans(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	books := repository.NewGormBookRepository(tx)
-	loans := repository.NewLoanRepository(tx)
-	category := mustCategory(t, tx, "Repo Test Lent")
-	author := mustAuthor(t, tx, "Repo Test Lent Author", nil)
-	book := mustBook(t, books, "repo-test-045", category.ID, ref(author.ID))
-	returned := mustCopy(t, tx, book.ID, "REPO-TEST-045-1", model.CopyStatusAvailable)
-	lent := mustCopy(t, tx, book.ID, "REPO-TEST-045-2", model.CopyStatusAvailable)
-	user := mustUser(t, tx, "repo-test-lent@example.com")
-	due := time.Now().Add(24 * time.Hour)
-
-	old, err := loans.Create(ctx, returned.ID, user.ID, due)
-	if err != nil {
-		t.Fatalf("lend the first copy: %v", err)
-	}
-	if _, err := loans.Return(ctx, old.ID); err != nil {
-		t.Fatalf("return the first copy: %v", err)
-	}
-	active, err := loans.Create(ctx, lent.ID, user.ID, due)
-	if err != nil {
-		t.Fatalf("lend the second copy: %v", err)
-	}
-
-	err = attempt(t, tx, func() error { return books.Delete(ctx, book.ID) })
-	if !errors.Is(err, repository.ErrConflict) {
-		t.Fatalf("Delete with an active loan: got %v, want ErrConflict", err)
-	}
-	if mine, err := loans.ListByUser(ctx, user.ID); err != nil || len(mine) != 2 {
-		t.Fatalf("loans after the refused Delete = %d, %v; want 2", len(mine), err)
-	}
-
-	// The rule is in the database, so it covers every way to lose the row.
-	err = attempt(t, tx, func() error { return tx.Exec("DELETE FROM users WHERE id = ?", user.ID).Error })
-	if err == nil {
-		t.Fatal("deleting a user with an active loan must fail")
-	}
-
-	if _, err := loans.Return(ctx, active.ID); err != nil {
-		t.Fatalf("return the second copy: %v", err)
-	}
-	if err := books.Delete(ctx, book.ID); err != nil {
-		t.Fatalf("Delete after every copy came back: %v", err)
-	}
-	if mine, err := loans.ListByUser(ctx, user.ID); err != nil || len(mine) != 0 {
-		t.Fatalf("loan history after Delete = %d, %v; want 0", len(mine), err)
-	}
-}
-
-func TestPostgresBookRepository_ListFiltersAndPages(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	books := repository.NewGormBookRepository(tx)
-	category := mustCategory(t, tx, "Repo Test List")
-	author := mustAuthor(t, tx, "Repo Test Zelazny", nil)
+func TestBooksFiltersAndPages(t *testing.T) {
+	store := repository.NewStore(testdb.Tx(t))
 	var ids []int
-	for i := 1; i <= 3; i++ {
-		ids = append(ids, mustBook(t, books, fmt.Sprintf("repo-test-05%d", i), category.ID, ref(author.ID)).ID)
+	var category int
+	for _, title := range []string{"Repo-Test-A", "Repo-Test-B", "Repo-Test-C"} {
+		book := mustBook(t, store, title, byName("Repo Test Zelazny"))
+		ids, category = append(ids, book.ID), book.CategoryID
 	}
-
 	tests := []struct {
 		name   string
 		filter repository.BookFilter
 		want   []int
 	}{
-		{name: "category id", filter: repository.BookFilter{CategoryID: category.ID}, want: ids},
-		{name: "category name is exact", filter: repository.BookFilter{Category: "Repo Test List"}, want: ids},
-		{name: "category name is case sensitive", filter: repository.BookFilter{Category: "repo test list"}, want: nil},
-		{name: "offset and limit", filter: repository.BookFilter{CategoryID: category.ID, Offset: 1, Limit: 1}, want: ids[1:2]},
-		{name: "search by author ignores case", filter: repository.BookFilter{Search: "zelAZNY"}, want: ids},
-		{name: "LIKE wildcards match literally", filter: repository.BookFilter{CategoryID: category.ID, Search: "%"}, want: nil},
+		{name: "category id", filter: repository.BookFilter{CategoryID: category, Limit: 9}, want: ids},
+		{name: "offset and limit", filter: repository.BookFilter{CategoryID: category, Offset: 1, Limit: 1}, want: ids[1:2]},
+		{name: "search by title", filter: repository.BookFilter{Search: "test-B", Limit: 9}, want: ids[1:2]},
+		{name: "search by author", filter: repository.BookFilter{Search: "zelAZNY", Limit: 9}, want: ids},
+		{name: "search by category", filter: repository.BookFilter{Search: "rePO tESt", Limit: 9}, want: ids},
+		{name: "wildcards match literally", filter: repository.BookFilter{CategoryID: category, Search: "%", Limit: 9}, want: []int{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := books.List(ctx, tt.filter)
-			if err != nil {
-				t.Fatalf("List: %v", err)
+			books, err := store.Books(t.Context(), tt.filter)
+			if err != nil || books == nil {
+				t.Fatalf("Books = %v, %v; want a list, not nil", books, err)
 			}
-			if len(got) != len(tt.want) {
-				t.Fatalf("List returned %d books, want %d", len(got), len(tt.want))
-			}
-			for i, book := range got {
-				if book.ID != tt.want[i] {
-					t.Fatalf("book %d has id %d, want %d", i, book.ID, tt.want[i])
-				}
-				if book.Category.ID != category.ID || len(book.Authors) != 1 {
+			got := make([]int, 0, len(books))
+			for _, book := range books {
+				got = append(got, book.ID)
+				if book.Category.ID != category || len(book.Authors) != 1 {
 					t.Fatalf("relations are not loaded: category %+v, authors %+v", book.Category, book.Authors)
 				}
 			}
-		})
-	}
-}
-
-func TestPostgresCategoryRepository(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	categories := repository.NewCategoryRepository(tx)
-	category := mustCategory(t, tx, "Repo Test Category")
-
-	got, err := categories.GetByID(ctx, category.ID)
-	if err != nil || got.Name != "Repo Test Category" {
-		t.Fatalf("GetByID = %+v, %v", got, err)
-	}
-	list, err := categories.List(ctx)
-	if err != nil || len(list) == 0 || list[len(list)-1].ID != category.ID {
-		t.Fatalf("List must end with the new category: %d items, %v", len(list), err)
-	}
-	if _, err := categories.GetByID(ctx, category.ID+1000000); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("GetByID of an unknown id: got %v, want ErrNotFound", err)
-	}
-
-	err = attempt(t, tx, func() error {
-		return categories.Create(ctx, &model.Category{Name: "repo test CATEGORY"})
-	})
-	if !errors.Is(err, repository.ErrConflict) {
-		t.Fatalf("Create with the same name in another case: got %v, want ErrConflict", err)
-	}
-}
-
-func TestPostgresAuthorRepository(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	authors := repository.NewAuthorRepository(tx)
-	blank := "   "
-	author := mustAuthor(t, tx, "Repo Test Author", &blank)
-	if author.ID == 0 || author.Bio != nil {
-		t.Fatalf("Create returned %+v; a blank bio must be stored as NULL", author)
-	}
-
-	got, err := authors.GetByID(ctx, author.ID)
-	if err != nil || got.FullName != "Repo Test Author" {
-		t.Fatalf("GetByID = %+v, %v", got, err)
-	}
-	list, err := authors.List(ctx)
-	if err != nil || len(list) == 0 || list[len(list)-1].ID != author.ID {
-		t.Fatalf("List must end with the new author: %d items, %v", len(list), err)
-	}
-	if _, err := authors.GetByID(ctx, author.ID+1000000); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("GetByID of an unknown id: got %v, want ErrNotFound", err)
-	}
-}
-
-func TestPostgresCopyRepository_CreateListAvailability(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	books := repository.NewGormBookRepository(tx)
-	copies := repository.NewCopyRepository(tx)
-	category := mustCategory(t, tx, "Repo Test Copies")
-	author := mustAuthor(t, tx, "Repo Test Copy Author", nil)
-	book := mustBook(t, books, "repo-test-060", category.ID, ref(author.ID))
-	onLoan := mustCopy(t, tx, book.ID, "REPO-TEST-060-1", model.CopyStatusAvailable)
-	mustCopy(t, tx, book.ID, "REPO-TEST-060-2", model.CopyStatusAvailable)
-	mustCopy(t, tx, book.ID, "REPO-TEST-060-3", model.CopyStatusLost)
-
-	list, err := copies.ListByBook(ctx, book.ID)
-	if err != nil || len(list) != 3 || list[0].ID != onLoan.ID {
-		t.Fatalf("ListByBook = %d copies, %v; want 3 in id order", len(list), err)
-	}
-
-	availability, err := copies.Availability(ctx, book.ID)
-	if err != nil || availability.Total != 3 || availability.Available != 2 {
-		t.Fatalf("Availability = %+v, %v; want 3 total, 2 available", availability, err)
-	}
-
-	user := mustUser(t, tx, "repo-test-copies@example.com")
-	if _, err := repository.NewLoanRepository(tx).Create(ctx, onLoan.ID, user.ID, time.Now().Add(24*time.Hour)); err != nil {
-		t.Fatalf("lend a copy: %v", err)
-	}
-	availability, err = copies.Availability(ctx, book.ID)
-	if err != nil || availability.Available != 1 {
-		t.Fatalf("Availability with an active loan = %+v, %v; want 1 available", availability, err)
-	}
-
-	empty := mustBook(t, books, "repo-test-061", category.ID, ref(author.ID))
-	availability, err = copies.Availability(ctx, empty.ID)
-	if err != nil || availability.Total != 0 || availability.Available != 0 {
-		t.Fatalf("Availability of a book without copies = %+v, %v", availability, err)
-	}
-	if _, err := copies.Availability(ctx, book.ID+1000000); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("Availability of an unknown book: got %v, want ErrNotFound", err)
-	}
-
-	err = attempt(t, tx, func() error {
-		return copies.Create(ctx, &model.Copy{BookID: book.ID, InventoryNo: "REPO-TEST-060-1", Status: model.CopyStatusAvailable})
-	})
-	if !errors.Is(err, repository.ErrConflict) {
-		t.Fatalf("duplicate inventory number: got %v, want ErrConflict", err)
-	}
-	err = attempt(t, tx, func() error {
-		return copies.Create(ctx, &model.Copy{BookID: book.ID + 1000000, InventoryNo: "REPO-TEST-060-9", Status: model.CopyStatusAvailable})
-	})
-	if !errors.Is(err, repository.ErrInvalidReference) {
-		t.Fatalf("copy of an unknown book: got %v, want ErrInvalidReference", err)
-	}
-}
-
-// Handlers check their input first. When a value still does not fit, the repositories
-// must call it invalid instead of returning a raw driver error, which becomes a 500.
-func TestPostgresRejectsValuesThatDoNotFit(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	books := repository.NewGormBookRepository(tx)
-	categories := repository.NewCategoryRepository(tx)
-	category := mustCategory(t, tx, "Repo Test Limits")
-	author := mustAuthor(t, tx, "Repo Test Limits Author", nil)
-	book := mustBook(t, books, "repo-test-065", category.ID, ref(author.ID))
-	price := 1e9 // NUMERIC(10, 2) ends at 99999999.99
-
-	tests := []struct {
-		name string
-		call func() error
-	}{
-		{name: "text too long", call: func() error {
-			return categories.Create(ctx, &model.Category{Name: strings.Repeat("x", 256)})
-		}},
-		{name: "null character", call: func() error {
-			return categories.Create(ctx, &model.Category{Name: "a\x00b"})
-		}},
-		{name: "invalid UTF-8", call: func() error {
-			return categories.Create(ctx, &model.Category{Name: "\xff"})
-		}},
-		{name: "number out of range", call: func() error {
-			_, err := books.Create(ctx, model.Book{
-				Title: "Bad", ISBN: "repo-test-066", CategoryID: category.ID, Authors: []model.Author{ref(author.ID)}, Price: &price,
-			})
-			return err
-		}},
-		{name: "CHECK constraint", call: func() error {
-			return repository.NewCopyRepository(tx).Create(ctx, &model.Copy{BookID: book.ID, InventoryNo: "REPO-TEST-065-1", Status: "broken"})
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if err := attempt(t, tx, tt.call); !errors.Is(err, repository.ErrInvalidValue) {
-				t.Fatalf("got %v, want ErrInvalidValue", err)
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("books %v, want %v", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestPostgresUserRepository(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	users := repository.NewUserRepository(tx)
-	user := mustUser(t, tx, "repo-test-user@example.com")
-
-	got, err := users.GetByEmail(ctx, "repo-test-user@example.com")
-	if err != nil || got.ID != user.ID || got.Role != model.RoleReader {
-		t.Fatalf("GetByEmail = %+v, %v", got, err)
+func TestCategories(t *testing.T) {
+	store := repository.NewStore(testdb.Tx(t))
+	created, err := store.CreateCategory(t.Context(), model.Category{Name: " Repo Test Shelf "})
+	if err != nil || created.Name != "Repo Test Shelf" {
+		t.Fatalf("CreateCategory = %+v, %v; want the trimmed name", created, err)
 	}
-	if _, err := users.GetByEmail(ctx, "repo-test-nobody@example.com"); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("GetByEmail of an unknown email: got %v, want ErrNotFound", err)
+	if got, err := store.Category(t.Context(), created.ID); err != nil || got.Name != created.Name {
+		t.Fatalf("Category = %+v, %v; want %+v", got, err, created)
 	}
-
-	promoted, err := users.UpdateRole(ctx, user.ID, model.RoleLibrarian)
-	if err != nil || promoted.Role != model.RoleLibrarian {
-		t.Fatalf("UpdateRole = %+v, %v", promoted, err)
-	}
-	if _, err := users.UpdateRole(ctx, user.ID+1000000, model.RoleAdmin); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("UpdateRole of an unknown user: got %v, want ErrNotFound", err)
-	}
-	err = attempt(t, tx, func() error {
-		_, err := users.UpdateRole(ctx, user.ID, "boss")
-		return err
-	})
-	if err == nil {
-		t.Fatal("UpdateRole accepted a role outside the CHECK constraint")
-	}
-
-	err = attempt(t, tx, func() error {
-		return users.Create(ctx, &model.User{Email: "repo-test-user@example.com", PasswordHash: "hash", Role: model.RoleReader})
-	})
-	if !errors.Is(err, repository.ErrConflict) {
-		t.Fatalf("duplicate email: got %v, want ErrConflict", err)
+	if list, err := store.Categories(t.Context()); err != nil || len(list) < 2 || list[len(list)-1].ID != created.ID {
+		t.Fatalf("Categories = %+v, %v; want the new category at the end", list, err)
 	}
 }
 
-func TestPostgresUserRepository_KeepsTheLastAdmin(t *testing.T) {
-	db := testdb.Schema(t)
-	ctx := context.Background()
-	users := repository.NewUserRepository(db)
-	first, second := mustUser(t, db, "first@example.com"), mustUser(t, db, "second@example.com")
+func TestCopiesAndAvailability(t *testing.T) {
+	store := repository.NewStore(testdb.Tx(t))
+	ctx := t.Context()
+	book := mustBook(t, store, "repo-test-copies", byName("Repo Test Author"))
+	other := mustBook(t, store, "repo-test-no-copies", byName("Repo Test Author"))
+	onLoan := mustCopy(t, store, book.ID, "REPO-TEST-1", "") // no status means available
+	mustCopy(t, store, book.ID, "REPO-TEST-2", model.CopyStatusAvailable)
+	mustCopy(t, store, book.ID, "REPO-TEST-3", model.CopyStatusLost)
+	check := func(id int, want model.Availability) {
+		t.Helper()
+		if got, err := store.Availability(ctx, id); err != nil || got != want {
+			t.Fatalf("Availability = %+v, %v; want %+v", got, err, want)
+		}
+	}
+
+	list, err := store.Copies(ctx, book.ID)
+	if err != nil || len(list) != 3 || list[0].ID != onLoan.ID || list[0].Status != model.CopyStatusAvailable {
+		t.Fatalf("Copies = %+v, %v; want 3 in the order of their ids", list, err)
+	}
+	check(book.ID, model.Availability{BookID: book.ID, TotalCopies: 3, AvailableCopies: 2})
+	loan := mustLoan(t, store, onLoan.ID, mustUser(t, store, "repo-test-copies@example.com", model.RoleReader).ID)
+	check(book.ID, model.Availability{BookID: book.ID, TotalCopies: 3, AvailableCopies: 1})
+	mustReturn(t, store, loan)
+	check(book.ID, model.Availability{BookID: book.ID, TotalCopies: 3, AvailableCopies: 2})
+
+	if list, err := store.Copies(ctx, other.ID); err != nil || list == nil || len(list) != 0 {
+		t.Fatalf("Copies of a book without copies = %v, %v; want an empty list, not nil", list, err)
+	}
+	check(other.ID, model.Availability{BookID: other.ID})
+}
+
+func TestUsers(t *testing.T) {
+	store := repository.NewStore(testdb.Tx(t))
+	mustUser(t, store, "repo-test-first@example.com", model.RoleReader)
+	user := mustUser(t, store, "repo-test-second@example.com", model.RoleReader)
+
+	byID, idErr := store.User(t.Context(), user.ID)
+	byEmail, emailErr := store.UserByEmail(t.Context(), user.Email)
+	if err := errors.Join(idErr, emailErr); err != nil || byID != byEmail || byID.ID != user.ID || byID.PasswordHash != "hash" {
+		t.Fatalf("User = %+v and UserByEmail = %+v, %v; want %+v", byID, byEmail, err, user)
+	}
+	if list, err := store.Users(t.Context()); err != nil || len(list) == 0 || list[len(list)-1] != byID {
+		t.Fatalf("Users = %+v, %v; want the new account at the end", list, err)
+	}
+}
+
+func TestUpdateRoleKeepsTheLastAdmin(t *testing.T) {
+	store := repository.NewStore(testdb.Schema(t))
+	first := mustUser(t, store, "first@example.com", model.RoleReader)
+	second := mustUser(t, store, "second@example.com", model.RoleReader)
 	setRole := func(id int, role string, want error) {
 		t.Helper()
-		if _, err := users.UpdateRole(ctx, id, role); !errors.Is(err, want) {
-			t.Fatalf("user %d to %s: got %v, want %v", id, role, err, want)
+		user, err := store.UpdateRole(t.Context(), id, role)
+		if !errors.Is(err, want) || (want == nil && user.Role != role) {
+			t.Fatalf("user %d to %s: got %+v, %v; want %v", id, role, user, err, want)
 		}
 	}
 
 	setRole(first.ID, model.RoleAdmin, nil)
 	setRole(first.ID, model.RoleReader, repository.ErrConflict)
-	if user, err := users.GetByID(ctx, first.ID); err != nil || user.Role != model.RoleAdmin {
+	if user, err := store.User(t.Context(), first.ID); err != nil || user.Role != model.RoleAdmin {
 		t.Fatalf("the refused change must keep the role, got %+v, %v", user, err)
 	}
 	setRole(first.ID, model.RoleAdmin, nil) // no change
@@ -606,172 +337,291 @@ func TestPostgresUserRepository_KeepsTheLastAdmin(t *testing.T) {
 	setRole(second.ID, model.RoleLibrarian, repository.ErrConflict)
 }
 
-// Two admins who demote each other at the same moment must not both succeed.
-func TestPostgresUserRepository_ParallelDemotionsKeepAnAdmin(t *testing.T) {
-	db := testdb.Schema(t)
-	ctx := context.Background()
-	users := repository.NewUserRepository(db)
-	pair := []model.User{mustUser(t, db, "first@example.com"), mustUser(t, db, "second@example.com")}
+func TestLoans(t *testing.T) {
+	store := repository.NewStore(testdb.Schema(t))
+	ctx := t.Context()
+	first, second := mustBook(t, store, "One", byName("Ann")), mustBook(t, store, "Two", byName("Ann"))
+	one, two := mustCopy(t, store, first.ID, "LIST-1", ""), mustCopy(t, store, second.ID, "LIST-2", "")
+	ann := mustUser(t, store, "ann@example.com", model.RoleReader)
+	bob := mustUser(t, store, "bob@example.com", model.RoleReader)
+	finished := mustLoan(t, store, one.ID, ann.ID)
+	mustReturn(t, store, finished)
+	ofBob, ofAnn := mustLoan(t, store, one.ID, bob.ID), mustLoan(t, store, two.ID, ann.ID) // a returned copy can be lent again
 
-	for round := 1; round <= 20; round++ {
-		for _, user := range pair {
-			if _, err := users.UpdateRole(ctx, user.ID, model.RoleAdmin); err != nil {
-				t.Fatalf("round %d: promote user %d: %v", round, user.ID, err)
-			}
-		}
-		start := make(chan struct{})
-		results := make(chan error, len(pair))
-		for _, user := range pair {
-			go func() {
-				<-start
-				_, err := users.UpdateRole(ctx, user.ID, model.RoleReader)
-				results <- err
-			}()
-		}
-		close(start)
-
-		refused := 0
-		for range pair {
-			if err := <-results; errors.Is(err, repository.ErrConflict) {
-				refused++
-			} else if err != nil {
-				t.Fatalf("round %d: %v", round, err)
-			}
-		}
-		if refused != 1 {
-			t.Fatalf("round %d: %d of 2 demotions were refused, want 1", round, refused)
-		}
-	}
-}
-
-func TestPostgresLoanRepository(t *testing.T) {
-	tx := testdb.Tx(t)
-	ctx := context.Background()
-	loans := repository.NewLoanRepository(tx)
-	books := repository.NewGormBookRepository(tx)
-	category := mustCategory(t, tx, "Repo Test Loans")
-	author := mustAuthor(t, tx, "Repo Test Loan Author", nil)
-	book := mustBook(t, books, "repo-test-070", category.ID, ref(author.ID))
-	item := mustCopy(t, tx, book.ID, "REPO-TEST-070-1", model.CopyStatusAvailable)
-	lost := mustCopy(t, tx, book.ID, "REPO-TEST-070-2", model.CopyStatusLost)
-	user := mustUser(t, tx, "repo-test-loans@example.com")
-	due := time.Now().Add(14 * 24 * time.Hour)
-
-	loan, err := loans.Create(ctx, item.ID, user.ID, due)
-	if err != nil || loan.ID == 0 || loan.ReturnedAt != nil {
-		t.Fatalf("Create = %+v, %v", loan, err)
-	}
-
-	failures := []struct {
-		name   string
-		copyID int
-		userID int
-		want   error
-	}{
-		{name: "copy already on loan", copyID: item.ID, userID: user.ID, want: repository.ErrConflict},
-		{name: "copy is lost", copyID: lost.ID, userID: user.ID, want: repository.ErrConflict},
-		{name: "unknown copy", copyID: item.ID + 1000000, userID: user.ID, want: repository.ErrInvalidReference},
-	}
-	for _, tt := range failures {
-		t.Run(tt.name, func(t *testing.T) {
-			err := attempt(t, tx, func() error {
-				_, err := loans.Create(ctx, tt.copyID, tt.userID, due)
-				return err
-			})
-			if !errors.Is(err, tt.want) {
-				t.Fatalf("Create: got %v, want %v", err, tt.want)
-			}
-		})
-	}
-
-	mine, err := loans.ListByUser(ctx, user.ID)
-	if err != nil || len(mine) != 1 || mine[0].ID != loan.ID {
-		t.Fatalf("ListByUser = %+v, %v", mine, err)
-	}
-
-	returned, err := loans.Return(ctx, loan.ID)
-	if err != nil || returned.ReturnedAt == nil {
-		t.Fatalf("Return = %+v, %v", returned, err)
-	}
-	if _, err := loans.Return(ctx, loan.ID); !errors.Is(err, repository.ErrConflict) {
-		t.Fatalf("second Return: got %v, want ErrConflict", err)
-	}
-	if _, err := loans.Return(ctx, loan.ID+1000000); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("Return of an unknown loan: got %v, want ErrNotFound", err)
-	}
-	// A returned copy can be lent again.
-	if _, err := loans.Create(ctx, item.ID, user.ID, due); err != nil {
-		t.Fatalf("lend the returned copy again: %v", err)
-	}
-}
-
-func TestPostgresLoanRepository_List(t *testing.T) {
-	db := testdb.Schema(t)
-	ctx := context.Background()
-	loans := repository.NewLoanRepository(db)
-	books := repository.NewGormBookRepository(db)
-	category := mustCategory(t, db, "Loan List")
-	author := mustAuthor(t, db, "Loan List Author", nil)
-	first := mustBook(t, books, "loan-list-1", category.ID, ref(author.ID))
-	second := mustBook(t, books, "loan-list-2", category.ID, ref(author.ID))
-	one := mustCopy(t, db, first.ID, "LIST-1", model.CopyStatusAvailable)
-	two := mustCopy(t, db, second.ID, "LIST-2", model.CopyStatusAvailable)
-	ann, bob := mustUser(t, db, "ann@example.com"), mustUser(t, db, "bob@example.com")
-	lend := func(item model.Copy, user model.User) int {
-		t.Helper()
-		loan, err := loans.Create(ctx, item.ID, user.ID, time.Now().Add(24*time.Hour))
-		if err != nil {
-			t.Fatalf("lend %s to %s: %v", item.InventoryNo, user.Email, err)
-		}
-		return loan.ID
-	}
-	finished := lend(one, ann)
-	if _, err := loans.Return(ctx, finished); err != nil {
-		t.Fatalf("return the first loan: %v", err)
-	}
-	ofBob, ofAnn := lend(one, bob), lend(two, ann)
-
-	yes, no := true, false
 	tests := []struct {
 		name   string
 		filter repository.LoanFilter
 		want   []int
 	}{
-		{name: "all, in id order", want: []int{finished, ofBob, ofAnn}},
-		{name: "active", filter: repository.LoanFilter{Active: &yes}, want: []int{ofBob, ofAnn}},
-		{name: "returned", filter: repository.LoanFilter{Active: &no}, want: []int{finished}},
-		{name: "history of a copy", filter: repository.LoanFilter{InventoryNo: "LIST-1"}, want: []int{finished, ofBob}},
-		{name: "who has the copy", filter: repository.LoanFilter{InventoryNo: "LIST-1", Active: &yes}, want: []int{ofBob}},
-		{name: "loans of a reader", filter: repository.LoanFilter{UserEmail: "ann@example.com"}, want: []int{finished, ofAnn}},
-		{name: "part of a number", filter: repository.LoanFilter{InventoryNo: "LIST-"}, want: []int{}},
-		{name: "unknown reader", filter: repository.LoanFilter{UserEmail: "eve@example.com"}, want: []int{}},
-		{name: "second page", filter: repository.LoanFilter{Offset: 1, Limit: 1}, want: []int{ofBob}},
+		{name: "all, in id order", filter: repository.LoanFilter{Limit: 9}, want: []int{finished.ID, ofBob.ID, ofAnn.ID}},
+		{name: "active", filter: repository.LoanFilter{Active: new(true), Limit: 9}, want: []int{ofBob.ID, ofAnn.ID}},
+		{name: "returned", filter: repository.LoanFilter{Active: new(false), Limit: 9}, want: []int{finished.ID}},
+		{name: "history of a copy", filter: repository.LoanFilter{InventoryNo: "LIST-1", Limit: 9}, want: []int{finished.ID, ofBob.ID}},
+		{name: "who has the copy", filter: repository.LoanFilter{InventoryNo: "LIST-1", Active: new(true), Limit: 9}, want: []int{ofBob.ID}},
+		{name: "loans of a reader", filter: repository.LoanFilter{UserEmail: "ann@example.com", Limit: 9}, want: []int{finished.ID, ofAnn.ID}},
+		{name: "part of a number", filter: repository.LoanFilter{InventoryNo: "LIST-", Limit: 9}, want: []int{}},
+		{name: "unknown reader", filter: repository.LoanFilter{UserEmail: "eve@example.com", Limit: 9}, want: []int{}},
+		{name: "second page", filter: repository.LoanFilter{Offset: 1, Limit: 1}, want: []int{ofBob.ID}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := loans.List(ctx, tt.filter)
-			if err != nil || got == nil {
-				t.Fatalf("List = %v, %v; want a list, not nil", got, err)
+			loans, err := store.Loans(ctx, tt.filter)
+			if err != nil || loans == nil {
+				t.Fatalf("Loans = %v, %v; want a list, not nil", loans, err)
 			}
-			ids := make([]int, 0, len(got))
-			for _, loan := range got {
-				ids = append(ids, loan.ID)
+			got := make([]int, 0, len(loans))
+			for _, loan := range loans {
+				got = append(got, loan.ID)
 			}
-			if !slices.Equal(ids, tt.want) {
-				t.Fatalf("loans %v, want %v", ids, tt.want)
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("loans %v, want %v", got, tt.want)
 			}
 		})
 	}
 
-	got, err := loans.List(ctx, repository.LoanFilter{InventoryNo: "LIST-2"})
-	if err != nil || len(got) != 1 {
-		t.Fatalf("List = %+v, %v; want one loan", got, err)
+	mine, err := store.UserLoans(ctx, ann.ID)
+	if err != nil || len(mine) != 2 || mine[0].ID != finished.ID || mine[0].ReturnedAt == nil || mine[1].ReturnedAt != nil {
+		t.Fatalf("UserLoans = %+v, %v; want the finished and the active loan", mine, err)
 	}
-	loan := got[0]
-	if loan.InventoryNo != "LIST-2" || loan.BookTitle != second.Title || loan.UserEmail != "ann@example.com" {
-		t.Fatalf("details are %q, %q, %q", loan.InventoryNo, loan.BookTitle, loan.UserEmail)
+	details, err := store.Loans(ctx, repository.LoanFilter{InventoryNo: "LIST-2", Limit: 9})
+	if err != nil || len(details) != 1 {
+		t.Fatalf("Loans = %+v, %v; want one loan", details, err)
 	}
-	if loan.CopyID != two.ID || loan.UserID != ann.ID || loan.LoanedAt.IsZero() || loan.DueAt.IsZero() || loan.ReturnedAt != nil {
-		t.Fatalf("the loan itself is incomplete: %+v", loan.Loan)
+	want := model.LoanDetails{Loan: mine[1], InventoryNo: "LIST-2", BookTitle: "Two", UserEmail: "ann@example.com"}
+	if details[0] != want || want.CopyID != two.ID || want.UserID != ann.ID || !want.DueAt.After(want.LoanedAt) {
+		t.Fatalf("details %+v, want %+v", details[0], want)
 	}
+}
+
+// errorOf returns the error of a call and drops the result.
+func errorOf[T any](_ T, err error) error { return err }
+
+// The API and the pages show the text of an error, and its kind decides the HTTP status. The
+// first column is a rule of the schema or a description. The test compares the rules with
+// the database, so a new migration cannot add a rule without a text.
+func TestErrorsForTheClient(t *testing.T) {
+	db := testdb.Schema(t)
+	store := repository.NewStore(db)
+	ctx := t.Context()
+	ann := mustAuthor(t, store, "Ann", nil)
+	book, other := mustBook(t, store, "Taken", ref(ann.ID)), mustBook(t, store, "Other", ref(ann.ID))
+	lent, lost := mustCopy(t, store, book.ID, "LENT", ""), mustCopy(t, store, book.ID, "LOST", model.CopyStatusLost)
+	free := mustCopy(t, store, book.ID, "FREE", "")
+	reader := mustUser(t, store, "reader@example.com", model.RoleReader)
+	admin := mustUser(t, store, "admin@example.com", model.RoleAdmin)
+	returned := mustLoan(t, store, free.ID, reader.ID)
+	mustReturn(t, store, returned)
+	mustLoan(t, store, lent.ID, reader.ID)
+
+	const (
+		unknown    = 999999999
+		isbnTaken  = "a book with this ISBN already exists"
+		nameTaken  = "a category with this name already exists"
+		notForLoan = "copy is not available for loan"
+		doesNotFit = "a value is too long, out of range or has characters that cannot be stored"
+	)
+	conflict, reference := repository.ErrConflict, repository.ErrInvalidReference
+	invalid, missing := repository.ErrInvalidValue, repository.ErrNotFound
+	tomorrow, yesterday := time.Now().AddDate(0, 0, 1), time.Now().AddDate(0, 0, -1)
+	// with returns a new valid book with one change.
+	with := func(change func(*model.Book)) model.Book {
+		book := newBook("New", ref(ann.ID))
+		change(&book)
+		return book
+	}
+	countRows := func() (total int) {
+		db.Raw(`SELECT (SELECT COUNT(*) FROM books) + (SELECT COUNT(*) FROM book_authors) + (SELECT COUNT(*) FROM authors)
+			+ (SELECT COUNT(*) FROM categories) + (SELECT COUNT(*) FROM copies) + (SELECT COUNT(*) FROM users) + (SELECT COUNT(*) FROM loans)`).Scan(&total)
+		return total
+	}
+
+	before := countRows()
+	tests := []struct {
+		name string
+		err  error
+		kind error
+		text string
+	}{
+		{"books_isbn_key", errorOf(store.CreateBook(ctx, newBook("Taken", byName("New Author")))), conflict, isbnTaken},
+		{"change to a used ISBN", errorOf(store.UpdateBook(ctx, other.ID, newBook("Taken", ref(ann.ID)))), conflict, isbnTaken},
+		{"categories_name_key", errorOf(store.CreateCategory(ctx, model.Category{Name: "Repo Test"})), conflict, nameTaken},
+		{"uq_categories_name_lower", errorOf(store.CreateCategory(ctx, model.Category{Name: "repo TEST"})), conflict, nameTaken},
+		{"copies_inventory_no_key", errorOf(store.CreateCopy(ctx, model.Copy{BookID: other.ID, InventoryNo: "LENT"})), conflict, "a copy with this inventory number already exists"},
+		{"users_email_key", errorOf(store.CreateUser(ctx, model.User{Email: reader.Email})), conflict, "email already registered"},
+		{"uq_loans_active_copy", errorOf(store.CreateLoan(ctx, lent.ID, admin.ID, tomorrow)), conflict, notForLoan},
+		{"lost copy", errorOf(store.CreateLoan(ctx, lost.ID, reader.ID, tomorrow)), conflict, notForLoan},
+		{"second return", errorOf(store.ReturnLoan(ctx, returned.ID)), conflict, "loan was already returned"},
+		{"trg_loans_keep_active", store.DeleteBook(ctx, book.ID), conflict, "a copy of this book is on loan. Take it back before you delete the book"},
+		{"last admin", errorOf(store.UpdateRole(ctx, admin.ID, model.RoleReader)), conflict, "this is the last administrator, make another account admin first"},
+
+		{"fk_books_category", errorOf(store.CreateBook(ctx, with(func(b *model.Book) { b.CategoryID = unknown }))), reference, "category does not exist"},
+		{"fk_book_authors_author", errorOf(store.CreateBook(ctx, newBook("New", ref(ann.ID), ref(unknown)))), reference, "author does not exist"},
+		{"change to an unknown author", errorOf(store.UpdateBook(ctx, book.ID, newBook("New", ref(unknown)))), reference, "author does not exist"},
+		{"fk_loans_copy", errorOf(store.CreateLoan(ctx, unknown, reader.ID, tomorrow)), reference, "copy does not exist"},
+		{"fk_loans_user", errorOf(store.CreateLoan(ctx, free.ID, unknown, tomorrow)), reference, "user does not exist"},
+
+		{"chk_books_status", errorOf(store.CreateBook(ctx, with(func(b *model.Book) { b.Status = "lost" }))), invalid, "status must be one of available, checked_out, archived"},
+		{"chk_books_price", errorOf(store.CreateBook(ctx, with(func(b *model.Book) { b.Price = new(-1.0) }))), invalid, "price must be a number from 0 to 99999999.99"},
+		{"chk_copies_status", errorOf(store.CreateCopy(ctx, model.Copy{BookID: book.ID, InventoryNo: "NEW", Status: "broken"})), invalid, "status must be one of available, lost, damaged"},
+		{"chk_users_role", errorOf(store.UpdateRole(ctx, reader.ID, "Admin")), invalid, "role must be one of reader, librarian, admin"},
+		{"chk_loans_due_after_loan", errorOf(store.CreateLoan(ctx, free.ID, reader.ID, yesterday)), invalid, doesNotFit},
+		{"long text", errorOf(store.CreateUser(ctx, model.User{Email: strings.Repeat("x", 256)})), invalid, doesNotFit},
+		{"null character", errorOf(store.Books(ctx, repository.BookFilter{Search: "a\x00b", Limit: 1})), invalid, doesNotFit},
+
+		// Every write checks the rules of the model, so no handler can forget them.
+		{"empty book", errorOf(store.CreateBook(ctx, model.Book{})), invalid, "title is required"},
+		{"change to an empty book", errorOf(store.UpdateBook(ctx, book.ID, model.Book{})), invalid, "title is required"},
+		{"empty author", errorOf(store.CreateAuthor(ctx, model.Author{})), invalid, "name is required"},
+		{"change to an empty author", store.UpdateAuthor(ctx, ann.ID, model.Author{}), invalid, "name is required"},
+		{"empty category", errorOf(store.CreateCategory(ctx, model.Category{})), invalid, "name is required"},
+		{"empty copy", errorOf(store.CreateCopy(ctx, model.Copy{BookID: book.ID})), invalid, "inventory number is required"},
+
+		{"fk_copies_book", errorOf(store.CreateCopy(ctx, model.Copy{BookID: unknown, InventoryNo: "NEW"})), missing, "book not found"},
+		{"Book", errorOf(store.Book(ctx, unknown)), missing, "book not found"},
+		{"UpdateBook", errorOf(store.UpdateBook(ctx, unknown, newBook("New", ref(ann.ID)))), missing, "book not found"},
+		{"DeleteBook", store.DeleteBook(ctx, unknown), missing, "book not found"},
+		{"Copies", errorOf(store.Copies(ctx, unknown)), missing, "book not found"},
+		{"Availability", errorOf(store.Availability(ctx, unknown)), missing, "book not found"},
+		{"Author", errorOf(store.Author(ctx, unknown)), missing, "author not found"},
+		{"UpdateAuthor", store.UpdateAuthor(ctx, unknown, byName("Ann")), missing, "author not found"},
+		{"Category", errorOf(store.Category(ctx, unknown)), missing, "category not found"},
+		{"User", errorOf(store.User(ctx, unknown)), missing, "user not found"},
+		{"UserByEmail", errorOf(store.UserByEmail(ctx, "nobody@example.com")), missing, "user not found"},
+		{"UpdateRole", errorOf(store.UpdateRole(ctx, unknown, model.RoleReader)), missing, "user not found"},
+		{"ReturnLoan", errorOf(store.ReturnLoan(ctx, unknown)), missing, "loan not found"},
+	}
+	// No client can break these two: the transaction that links a book has just written or
+	// locked it, and the time of a return is the current time.
+	covered := []string{"fk_book_authors_book", "chk_loans_returned_after_loan"}
+	for _, tt := range tests {
+		covered = append(covered, tt.name)
+		if !errors.Is(tt.err, tt.kind) || tt.err.Error() != tt.text {
+			t.Errorf("%s: got %q, want %q (%v)", tt.name, tt.err, tt.text, tt.kind)
+		}
+	}
+	if after := countRows(); after != before {
+		t.Errorf("the refused calls changed the number of rows from %d to %d", before, after)
+	}
+
+	// A UNIQUE constraint has an index of the same name. The query reads only the tables of the
+	// catalog: views such as pg_indexes fail when another package drops its schema.
+	var rules []string
+	err := db.Raw(`SELECT conname FROM pg_constraint WHERE connamespace = current_schema()::regnamespace AND contype IN ('f', 'c')
+		UNION SELECT relname FROM pg_index JOIN pg_class ON pg_class.oid = indexrelid
+			WHERE relnamespace = current_schema()::regnamespace AND indisunique AND NOT indisprimary`).Scan(&rules).Error
+	if err != nil || len(rules) == 0 {
+		t.Fatalf("rules of the schema: %v, %v", rules, err)
+	}
+	for _, rule := range rules {
+		if !slices.Contains(covered, rule) {
+			t.Errorf("no case for the rule %s: what does the client see?", rule)
+		}
+	}
+}
+
+// overlap runs second while the transaction of first is still open, and returns its error.
+// It commits first only when second waits for a lock of first, so the two really meet,
+// whatever the speed of the machine.
+func overlap(t *testing.T, db *gorm.DB, first, second func(*repository.Store) error) error {
+	t.Helper()
+	tx := db.Begin()
+	defer tx.Rollback() // for a test that fails; after the commit it does nothing
+	if err := first(repository.NewStore(tx)); err != nil {
+		t.Fatalf("the first change: %v", err)
+	}
+	var pid int
+	tx.Raw("SELECT pg_backend_pid()").Scan(&pid)
+
+	result := make(chan error, 1)
+	go func() { result <- second(repository.NewStore(db)) }()
+	waits := false
+	for end := time.Now().Add(10 * time.Second); !waits; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the second change did not wait for the first one")
+		}
+		db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", pid).Scan(&waits)
+	}
+	if err := tx.Commit().Error; err != nil {
+		t.Fatalf("commit the first change: %v", err)
+	}
+	return <-result
+}
+
+func TestChangesAtTheSameMoment(t *testing.T) {
+	db := testdb.Schema(t)
+	store := repository.NewStore(db)
+	ctx := t.Context()
+	book := mustBook(t, store, "Shared", byName("Ann"))
+
+	t.Run("two books of one new category", func(t *testing.T) {
+		add := func(title, category string) func(*repository.Store) error {
+			book := newBook(title, byName(title))
+			book.Category.Name = category
+			return func(store *repository.Store) error { return errorOf(store.CreateBook(ctx, book)) }
+		}
+		if err := overlap(t, db, add("First", "Brand New"), add("Second", "brand NEW")); err != nil {
+			t.Fatalf("the second book: %v", err)
+		}
+		books, err := store.Books(ctx, repository.BookFilter{Search: "brand new", Limit: 9})
+		if err != nil || len(books) != 2 || books[0].CategoryID != books[1].CategoryID {
+			t.Fatalf("books %+v, %v; want two of one category", books, err)
+		}
+	})
+	t.Run("two updates of a book", func(t *testing.T) {
+		update := func(title, author string) func(*repository.Store) error {
+			return func(store *repository.Store) error {
+				return errorOf(store.UpdateBook(ctx, book.ID, newBook(title, byName(author))))
+			}
+		}
+		if err := overlap(t, db, update("Update 1", "Bob"), update("Update 2", "Eve")); err != nil {
+			t.Fatalf("the second update: %v", err)
+		}
+		got, err := store.Book(ctx, book.ID)
+		if err != nil || got.Title != "Update 2" || !slices.Equal(namesOf(got.Authors), []string{"Eve"}) {
+			t.Fatalf("%q by %v, %v; want only the second update", got.Title, namesOf(got.Authors), err)
+		}
+	})
+	t.Run("two loans of a copy", func(t *testing.T) {
+		item := mustCopy(t, store, book.ID, "SHARED", "")
+		user := mustUser(t, store, "reader@example.com", model.RoleReader)
+		lend := func(store *repository.Store) error {
+			return errorOf(store.CreateLoan(ctx, item.ID, user.ID, time.Now().Add(time.Hour)))
+		}
+		if err := overlap(t, db, lend, lend); !errors.Is(err, repository.ErrConflict) {
+			t.Fatalf("the second loan: got %v, want ErrConflict", err)
+		}
+	})
+	t.Run("two admins demote each other", func(t *testing.T) {
+		ann := mustUser(t, store, "ann@example.com", model.RoleAdmin)
+		bob := mustUser(t, store, "bob@example.com", model.RoleAdmin)
+		demote := func(id int) func(*repository.Store) error {
+			return func(store *repository.Store) error { return errorOf(store.UpdateRole(ctx, id, model.RoleReader)) }
+		}
+		if err := overlap(t, db, demote(ann.ID), demote(bob.ID)); !errors.Is(err, repository.ErrConflict) {
+			t.Fatalf("the second demotion: got %v, want ErrConflict", err)
+		}
+		if user, err := store.User(ctx, bob.ID); err != nil || user.Role != model.RoleAdmin {
+			t.Fatalf("the last admin is %+v, %v", user, err)
+		}
+	})
+	// Every change locks several accounts. Without one order for all of them, two changes
+	// can wait for each other: a deadlock.
+	t.Run("many changes of roles", func(t *testing.T) {
+		var admins []int
+		for _, name := range []string{"carl", "dora", "emil"} {
+			admins = append(admins, mustUser(t, store, name+"@example.com", model.RoleAdmin).ID)
+		}
+		var workers sync.WaitGroup
+		for worker := range 15 {
+			workers.Go(func() {
+				for n := worker; n < worker+10; n++ {
+					role := []string{model.RoleReader, model.RoleAdmin}[n%2]
+					if _, err := store.UpdateRole(ctx, admins[n%3], role); err != nil && !errors.Is(err, repository.ErrConflict) {
+						t.Errorf("user %d to %s: %v", admins[n%3], role, err)
+					}
+				}
+			})
+		}
+		workers.Wait()
+	})
 }

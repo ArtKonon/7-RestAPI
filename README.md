@@ -182,8 +182,8 @@ server reads the environment only.
 go test -race ./...           # without a database: the course contract and the unit tests
 gofmt -l . && go vet ./...
 
-# The other tests need PostgreSQL: the pages, the API and the SQL. They are skipped
-# without TEST_DATABASE_URL. Use a separate database.
+# The other tests need PostgreSQL: the pages, the API, the accounts and the SQL. They
+# are skipped without TEST_DATABASE_URL. Use a separate database.
 docker exec libratrack-postgres createdb -U libratrack libratrack_test
 TEST_DATABASE_URL='postgres://libratrack:libratrack@localhost:5432/libratrack_test?sslmode=disable' \
   go test -race ./...
@@ -195,7 +195,9 @@ TEST_DATABASE_URL='postgres://libratrack:libratrack@localhost:5432/libratrack_te
 - **Migrations.** Add a new numbered pair `migrations/00000N_name.up.sql` and
   `.down.sql`; never edit a migration that is already applied. The server applies new
   migrations at startup; the CLI works too:
-  `migrate -path migrations -database "$DATABASE_URL" up`.
+  `migrate -path migrations -database "$DATABASE_URL" up`. A new `UNIQUE`, `FOREIGN KEY` or
+  `CHECK` rule needs its text in `internal/repository/errors.go` and a case in
+  `TestErrorsForTheClient`; the test fails until the case is there.
 - **Database tests** use `internal/testdb`: each test runs in a transaction that is
   rolled back or in a schema of its own that is dropped, so nothing is left behind. The
   tests in `internal/app` send HTTP requests to the whole server, as a client does. A new
@@ -208,14 +210,14 @@ Project layout:
 cmd/api/              entry point: config, migrations, admin account, graceful shutdown
 internal/app/         routers: NewRouterWithDB (product) and NewRouter (course contract)
 internal/handler/     JSON API handlers; handler/web serves the HTML pages
-internal/repository/  the PostgreSQL stores (GORM) and the migration runner
+internal/repository/  the PostgreSQL store (GORM), its errors and the migration runner
 internal/auth/        bcrypt passwords, JWT, sign-in and registration
 internal/middleware/  logging, panic recovery, CORS, JWT authentication, roles
 internal/ratelimit/   limits for failed sign-ins and for registrations
-internal/validate/    limits of user input: text length, characters, years
+internal/validate/    limits of texts: length and characters
 internal/config/      settings from the environment
-internal/model/       data types and request DTOs
-internal/apierror/    the JSON error envelope
+internal/model/       data types and the rules of their fields
+internal/apierror/    the JSON error envelope and the status of a store error
 internal/testdb/      PostgreSQL for tests: a transaction or a schema for each test
 web/                  templ templates and static files (htmx, CSS, form messages)
 swagger/              OpenAPI specification and Swagger UI
@@ -284,8 +286,17 @@ model (`category_id`, `author_ids`) on PostgreSQL.
   around the limit or to write a false address to the log.
 - **Sign-in timing.** An unknown email still runs a bcrypt comparison, so the answer
   time does not tell which emails have accounts.
-- **Schema only through migrations.** There is no ORM auto-migration; the repository
-  tests apply the same SQL migrations as production.
+- **One store, no storage interface.** All SQL is in the methods of one type,
+  `repository.Store`. An interface would have only this implementation. A test with a fake
+  store checks the fake, not the SQL, so the tests here use a real PostgreSQL. If a second
+  implementation appears, an interface is quick to add, and the store does not change for
+  it. The course recommends a storage interface; this project leaves it out on purpose.
+- **Rules in one place.** `internal/model` checks the fields of a record: required texts,
+  lengths, ranges. The database keeps the other rules: allowed statuses and roles, unique
+  values, references, one active loan for a copy. The API and the pages use the same store,
+  so they follow the same rules and show the same texts.
+- **Schema only through migrations.** There is no ORM auto-migration; the database tests
+  apply the same SQL migrations as the server.
 - **Deleting a book.** While a copy is on loan, the delete gives `409`: the loan is the
   only record of who has the copy. When every copy is back, the book is deleted together
   with its copies and loan history. A database trigger keeps the rule, so no other code
@@ -293,8 +304,10 @@ model (`category_id`, `author_ids`) on PostgreSQL.
 - **Container image.** A static binary on distroless (no shell), run as a non-root
   user. Templates, static files and Swagger UI are embedded in the binary, so the
   image holds only the binary and `migrations/`.
-- **Errors.** Database errors become `404`, `409` or `422`; a panic becomes a generic
-  `500`, and the details go only to the log.
+- **Errors.** An error that a client can cause gives `404`, `409` or `422` with a text for
+  the client, for example "a book with this ISBN already exists". Each database rule that
+  a client can break has its text in `internal/repository/errors.go`. Any other error, and
+  a panic, gives a generic `500`; the details go only to the log.
 - **Personal data in logs.** The SQL log holds no values, because they include emails and
   password hashes. The request log leaves out the query string: it holds searches and,
   for the loan list, the email of a reader. A panic is logged without the request,

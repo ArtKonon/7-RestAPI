@@ -18,25 +18,3 @@ type User struct {
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
-
-// IsValidRole reports whether role is one of the user roles.
-func IsValidRole(role string) bool {
-	switch role {
-	case RoleReader, RoleLibrarian, RoleAdmin:
-		return true
-	}
-	return false
-}
-
-// RegisterRequest is the only shape accepted by POST /auth/register, so a client
-// cannot set its own role or password hash (mass assignment).
-type RegisterRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-}
-
-// LoginRequest is the body of POST /auth/login.
-type LoginRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-}

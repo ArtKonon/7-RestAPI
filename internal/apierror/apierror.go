@@ -4,9 +4,12 @@
 package apierror
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"libratrack/internal/repository"
 )
 
 // Error codes used in responses.
@@ -39,6 +42,22 @@ type Detail struct {
 // Write aborts the request and sends the error envelope with the given status.
 func Write(c *gin.Context, status int, code, message string) {
 	c.AbortWithStatusJSON(status, Body{Error: Detail{Code: code, Message: message}})
+}
+
+// Status returns the status and the code of the answer to an error of the store. An error
+// that no client can cause gives 500; its text is not for the client.
+func Status(err error) (status int, code string) {
+	switch {
+	case errors.Is(err, repository.ErrNotFound):
+		return http.StatusNotFound, CodeNotFound
+	case errors.Is(err, repository.ErrConflict):
+		return http.StatusConflict, CodeConflict
+	case errors.Is(err, repository.ErrInvalidReference):
+		return http.StatusUnprocessableEntity, CodeInvalidReference
+	case errors.Is(err, repository.ErrInvalidValue):
+		return http.StatusUnprocessableEntity, CodeValidation
+	}
+	return http.StatusInternalServerError, CodeInternal
 }
 
 // Internal records err for the request log and sends a generic 500 without internal details.

@@ -4,7 +4,7 @@ Scope: the server started with `go run ./cmd/api` (`app.NewRouterWithDB`): the J
 API, the web UI, configuration and the database layer. The in-memory course router
 (`app.NewRouter`) has no accounts and is out of scope.
 
-Date: 2026-12-25. Code: the changes after commit `21757a8`. The access rules are in
+Date: 2026-12-25. Code: the changes after commit `c12b903`. The access rules are in
 [security_design.txt](security_design.txt).
 
 Status values: **Fixed** (the code closes the issue, and a test checks it where a test
@@ -61,9 +61,10 @@ trade-off, kept on purpose).
 ### 1. Password hashes in API responses
 - Severity: High. Status: Fixed.
 - Finding: serializing the user model directly could return the password hash.
-- Fix: `User.PasswordHash` has `json:"-"`, and handlers answer with a response type that
-  holds only `id`, `email` and `role` (`internal/handler/auth_handler.go`).
-- Test: `TestRegister_CreatesReaderThatCanSignIn` compares the whole response body.
+- Fix: `User.PasswordHash` has `json:"-"` (`internal/model/user.go`), so no answer can hold
+  it. The JSON of an account has the id, the email, the role and two dates.
+- Test: `TestAPIAccounts` looks for the password and its hash in every answer about an
+  account.
 
 ### 2. Catalog writes without authentication
 - Severity: High. Status: Fixed.
@@ -90,9 +91,9 @@ trade-off, kept on purpose).
 - Severity: High. Status: Fixed.
 - Finding: the `{id}` of `PUT /api/v1/users/{id}/role` went into the SQL text, so
   `1=1` could change every account.
-- Fix: the id must be an integer from 0 to 4294967295 (`400 invalid_id` otherwise), the
-  role must be one of the three roles, and the query uses parameters.
-- Tests: `TestParseID`, `TestStatusAndRoleValidation`, `TestPostgresUserRepository`.
+- Fix: the id must be an integer from 0 to 4294967295 (`400 invalid_id` otherwise), and
+  the query uses parameters. A constraint of the database allows only the three roles.
+- Tests: `TestPathID`, `TestAPIAccounts`, `TestErrorsForTheClient`.
 
 ### 5. Weak or missing JWT secret, loose token checks
 - Severity: High. Status: Fixed.
@@ -115,9 +116,8 @@ trade-off, kept on purpose).
   (finding 37) within 15 minutes. Then sign-in answers `429` with `Retry-After`, even for the right
   password. The API and the web form share the counters. A successful sign-in resets
   only the counter of that email.
-- Tests: `TestLogin_ThrottlesRepeatedFailures`, `TestLogin_SuccessResetsTheAccountCounter`,
-  `TestLoginLimitHoldsForParallelGuesses` (the API and the web form together),
-  `TestLoginLimiter`.
+- Tests: `TestAPISignInIsLimited`, `TestLoginLimitHoldsForParallelGuesses` (the API and
+  the web form together), `TestLoginLimiter`.
 
 ### 8. Client address spoofing with `X-Forwarded-For`
 - Severity: Medium. Status: Fixed.
@@ -147,10 +147,10 @@ trade-off, kept on purpose).
 
 ### 11. Mass assignment through model binding
 - Severity: Medium. Status: Fixed.
-- Fix: registration and sign-in decode into `RegisterRequest` and `LoginRequest`, which
-  hold only `email` and `password`. A `role` field in the body is ignored; every new
-  account is a reader.
-- Tests: `TestRegister_CreatesReaderThatCanSignIn` (sends `"role":"admin"`).
+- Fix: registration and sign-in decode into `credentials`, which holds only `email` and
+  `password` (`internal/handler/auth_handler.go`). A `role` field in the body is ignored;
+  every new account is a reader.
+- Tests: `TestAPIAccounts` (sends `"role":"admin"`).
 
 ### 12. Password length
 - Severity: Medium. Status: Fixed.
@@ -158,7 +158,7 @@ trade-off, kept on purpose).
   accepted; the password was trimmed silently.
 - Fix: passwords must be 8 to 72 bytes and are used exactly as given. Emails are
   checked with `net/mail` and stored in lower case.
-- Tests: `TestValidatePassword`, `TestNormalizeEmail`, `TestRegisterRejectsBadInput`,
+- Tests: `TestValidatePassword`, `TestNormalizeEmail`, `TestRegister`,
   `TestRegisterShowsFormErrors`.
 
 ### 13. No way to create the first admin safely
@@ -176,9 +176,11 @@ trade-off, kept on purpose).
 ### 15. Internal details in error responses
 - Severity: Medium. Status: Fixed.
 - Fix: a panic becomes `500 internal_server_error` with a generic message; the panic
-  value and stack trace go only to the log. Database errors are translated into
-  `404`, `409` or `422` instead of raw driver text.
-- Tests: `TestBooks_ValidationAndErrorMapping`, course tests of stage 2.
+  value and stack trace go only to the log. A database error that a client can cause
+  becomes `404`, `409` or `422` with a text of the application
+  (`internal/repository/errors.go`). Every other error is the same generic `500`.
+- Tests: `TestAPIHidesDatabaseErrors`, `TestPagesHideDatabaseErrors`,
+  `TestErrorsForTheClient`, `TestRecoveryLogsAPanicOnceAndWithoutTheRequest`.
 
 ### 16. Data race in the in-memory catalog of the course router
 - Severity: Medium. Status: Fixed.
@@ -210,8 +212,8 @@ trade-off, kept on purpose).
   primary key) and takes the role from the database. A removed account gets `401`.
   The role in the token is now only information for the client. The web UI already
   worked this way.
-- Tests: `TestAuthMiddleware` (cases "role comes from the database", "removed
-  account", "database failure"), `TestRoleIsReadOnEveryRequest` (the API and the pages).
+- Tests: `TestAuthMiddleware` (cases "role comes from the database" and "removed
+  account"), `TestRoleIsReadOnEveryRequest` (the API and the pages).
 
 ### 20. No security headers
 - Severity: Medium. Status: Fixed.
@@ -238,9 +240,8 @@ trade-off, kept on purpose).
   The API and the web form share the counter. A registration counts when it reaches
   the password hash (a new account or a taken email); a malformed email or a short
   password does not count, so a visitor can correct a typo.
-- Tests: `TestRegister_LimitedPerAddress`, `TestRegister_LimitCountsTakenEmailsButNotTypos`,
-  `TestRegisterIsLimitedPerAddress` (the API and the web form together),
-  `TestRegistrationLimiter`.
+- Tests: `TestAPIRegistrationIsLimited`, `TestRegisterIsLimitedPerAddress` (the API and
+  the web form together), `TestRegistrationLimiter`.
 
 ### 25. Emails and password hashes in the SQL log
 - Severity: Medium. Status: Fixed (2026-12-22).
@@ -266,19 +267,19 @@ trade-off, kept on purpose).
   delete a loan that is not returned. The API and the web UI answer `409`. When every
   copy is back, the book is deleted together with its loan history. The rule is in the
   database, so a loan created at the same moment cannot get around it.
-- Tests: `TestPostgresBookRepository_DeleteKeepsActiveLoans`,
-  `TestDeleteBookExplainsARefusal`.
+- Tests: `TestDeleteBook`, `TestAPIChecksLoans`, `TestDeleteBookExplainsARefusal`.
 
 ### 27. Input that the database rejects gave a 500
 - Severity: Low. Status: Fixed (2026-12-22).
 - Finding: a text longer than its column, a year outside `INTEGER`, a null character or
-  invalid UTF-8 reached PostgreSQL and came back as `500`, also on the public
-  `GET /api/v1/books?category=`.
-- Fix: the handlers check input against the column limits (`internal/validate`) and
-  answer `422`, or `400` for a query parameter. The repositories translate the
-  database errors that are left into `422`.
-- Tests: `TestText`, `TestBooks_ValidationAndErrorMapping`,
-  `TestAuthorsAndCategories_CreateValidation`, `TestPostgresRejectsValuesThatDoNotFit`.
+  invalid UTF-8 reached PostgreSQL and came back as `500`, also through a filter of the
+  public book list.
+- Fix: the store checks every catalog record against the column limits before it writes it
+  (`Normalize` in `internal/model`), so the API and the web forms follow the same rules:
+  `422`. A wrong query parameter gives `400`. The store translates the database errors
+  that are left into `422`.
+- Tests: `TestNormalizeRules`, `TestAPIRefusesInvalidBooks`,
+  `TestAPIChecksAuthorsCategoriesAndCopies`, `TestErrorsForTheClient`.
 
 ### 28. `ADMIN_EMAIL` promoted an account that a stranger may have created
 - Severity: Medium. Status: Fixed (2026-12-22).
@@ -301,20 +302,19 @@ trade-off, kept on purpose).
 - Fix: an attempt takes its place before the password is checked, in one step with the
   check. A right password, a server error or a typo in a registration frees the place.
   IPv6 clients are counted by /64. The key holds a SHA-256 hash of the email.
-- Tests: `TestLogin_LimitHoldsForParallelGuesses`, `TestLoginLimitHoldsForParallelGuesses`
-  (the API and the web form together), `TestRegister_LimitHoldsForParallelRequests`,
-  `TestLogin_ServerErrorsDoNotCount`, `TestNetworkOf`,
+- Tests: `TestLoginLimitHoldsForParallelGuesses` and `TestRegisterIsLimitedPerAddress`
+  (the API and the web form together), `TestLimiterHoldsForParallelAttempts`,
+  `TestAPIHidesDatabaseErrors` (server errors do not count), `TestNetworkOf`,
   `TestLoginLimiterDoesNotStoreTheEmail`.
 
 ### 30. The last administrator could lose the role
 - Severity: Low. Status: Fixed (2026-12-22).
 - Finding: `PUT /api/v1/users/{id}/role` could demote the only admin. Then nobody could
   manage roles until a restart with `ADMIN_EMAIL`.
-- Fix: the API answers `409`. The change locks the rows of all admins, so two admins who
-  demote each other at the same moment cannot both succeed.
-- Tests: `TestPostgresUserRepository_KeepsTheLastAdmin`,
-  `TestPostgresUserRepository_ParallelDemotionsKeepAnAdmin`,
-  `TestUpdateRole_ExplainsTheLastAdministrator`.
+- Fix: the API answers `409`. The change locks the account and every admin, so two admins
+  who demote each other at the same moment cannot both succeed.
+- Tests: `TestUpdateRoleKeepsTheLastAdmin`, `TestChangesAtTheSameMoment`,
+  `TestAPIAccounts`.
 
 ### 36. The email of the user stayed in the browser after sign-out
 - Severity: Low. Status: Fixed (2026-12-22).

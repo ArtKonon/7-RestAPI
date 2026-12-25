@@ -27,11 +27,13 @@ func parseForm(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// pathID reads the {id} path value, which app.registerWebRoutes copies from gin.
-func pathID(r *http.Request) (int, bool) {
+// pathID reads the {id} path value, which app.registerWebRoutes copies from gin. When it
+// is not a number of 1 or more, pathID writes the answer and returns false.
+func pathID(w http.ResponseWriter, r *http.Request) (int, bool) {
 	id, err := strconv.Atoi(r.PathValue("id"))
-	return id, err == nil && id > 0
+	if err != nil || id < 1 {
+		http.Error(w, "invalid id", http.StatusBadRequest)
+		return 0, false
+	}
+	return id, true
 }
-
-// invalidValueMessage is the form error for a value that only the database rejected.
-const invalidValueMessage = "One of the values is too long or has characters that cannot be stored."

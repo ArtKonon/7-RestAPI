@@ -42,7 +42,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := auth.Register(r.Context(), h.Users, form.Email, password)
+	user, err := auth.Register(r.Context(), h.Store, form.Email, password)
 	if auth.IsInputError(err) {
 		h.Registrations.Canceled(ip)
 	} else {
@@ -54,7 +54,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		serverError(w, err)
+		sendError(w, err)
 		return
 	}
 	h.startSession(w, r, user, form.Next)

@@ -105,17 +105,24 @@ Passwords and sign-in
 - The limiter counters live in memory: one server instance counts on its own.
 
 Input and data protection
-- A JSON body and a web form are at most 1 MiB.
-- Handlers check every text against the length of its column and reject a null
-  character and invalid UTF-8 (package validate). A database error that is left becomes
-  422, never a 500 with details.
+- A JSON body and a web form are at most 1 MiB. A book has at most 100 authors, so one
+  request cannot write thousands of rows.
+- The store checks every book, author, category and copy before it writes it (package
+  model): required texts, the length of the column, no null character, valid UTF-8, the
+  range of a price and a year. So the API and the web forms follow the same rules.
+- Constraints of the database keep the other rules: unique ISBNs, emails, category names
+  and inventory numbers, references, the lists of statuses and roles, one active loan for
+  a copy. They also hold for requests that come at the same moment.
+- A broken rule gives 404, 409 or 422 with a text of the application, never a 500 with
+  details.
 - An active loan cannot be deleted: a database trigger stops the delete of its copy,
   book or user (409). Finished loans are deleted together with the book.
 
 DTO and mass-assignment controls
-- RegisterRequest and LoginRequest hold only email and password; a role in the body
-  is ignored.
-- PasswordHash has json:"-", and responses use a type with id, email and role only.
+- Registration and sign-in read only the email and the password from the body; a role in
+  the body is ignored.
+- PasswordHash has json:"-", so no response holds it. An account in a response has the id,
+  the email, the role and two dates.
 - Book, copy, category and author writes decode into request types, not into the
   database models.
 

@@ -59,7 +59,7 @@ func (h *Handler) viewer(r *http.Request) partials.Viewer {
 	if err != nil {
 		return partials.Viewer{}
 	}
-	user, err := h.Users.GetByID(r.Context(), claims.UserID)
+	user, err := h.Store.User(r.Context(), claims.UserID)
 	if err != nil {
 		if !errors.Is(err, repository.ErrNotFound) {
 			log.Printf("web: load session user: %v", err)
@@ -123,7 +123,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := auth.Authenticate(r.Context(), h.Users, form.Email, r.FormValue("password"))
+	user, err := auth.Authenticate(r.Context(), h.Store, form.Email, r.FormValue("password"))
 	if errors.Is(err, auth.ErrInvalidCredentials) {
 		h.Logins.Failed(ip, form.Email)
 		form.Error = "Invalid email or password."
@@ -132,7 +132,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		h.Logins.Canceled(ip, form.Email)
-		serverError(w, err)
+		sendError(w, err)
 		return
 	}
 	h.Logins.Succeeded(ip, form.Email)
@@ -143,7 +143,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, user model.User, next string) {
 	token, err := auth.GenerateToken(user.ID, user.Role, sessionTTL)
 	if err != nil {
-		serverError(w, err)
+		sendError(w, err)
 		return
 	}
 	setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
