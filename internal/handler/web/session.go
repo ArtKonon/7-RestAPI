@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,14 +17,6 @@ import (
 	pages "libratrack/web/templates/pages"
 	"libratrack/web/templates/partials"
 )
-
-// Accounts is what sign-in and registration need from the user store;
-// repository.UserRepository satisfies it.
-type Accounts interface {
-	GetByEmail(ctx context.Context, email string) (model.User, error)
-	GetByID(ctx context.Context, id int) (model.User, error)
-	Create(ctx context.Context, user *model.User) error
-}
 
 const (
 	sessionCookieName = "libratrack_session"
@@ -47,16 +38,10 @@ func WithClientIP(ctx context.Context, ip string) context.Context {
 	return context.WithValue(ctx, clientIPKey{}, ip)
 }
 
-// clientIP returns the address stored by WithClientIP, or the peer address.
+// clientIP returns the address stored by WithClientIP.
 func clientIP(r *http.Request) string {
-	if ip, ok := r.Context().Value(clientIPKey{}).(string); ok && ip != "" {
-		return ip
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	ip, _ := r.Context().Value(clientIPKey{}).(string)
+	return ip
 }
 
 // viewer returns who sends the request. The session cookie holds a signed token with
@@ -66,18 +51,15 @@ func (h *Handler) viewer(r *http.Request) partials.Viewer {
 	if v, ok := r.Context().Value(viewerKey{}).(partials.Viewer); ok {
 		return v
 	}
-	v := partials.Viewer{SignInEnabled: h.accounts != nil}
+	var v partials.Viewer
 	if user, ok := h.sessionUser(r); ok {
 		v.Email, v.Role = user.Email, user.Role
 	}
-	v.CanEdit = !h.editorsOnly || isEditor(v.Role)
+	v.CanEdit = !h.EditorsOnly || isEditor(v.Role)
 	return v
 }
 
 func (h *Handler) sessionUser(r *http.Request) (model.User, bool) {
-	if h.accounts == nil {
-		return model.User{}, false
-	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
 		return model.User{}, false
@@ -86,7 +68,7 @@ func (h *Handler) sessionUser(r *http.Request) (model.User, bool) {
 	if err != nil {
 		return model.User{}, false
 	}
-	user, err := h.accounts.GetByID(r.Context(), claims.UserID)
+	user, err := h.Users.GetByID(r.Context(), claims.UserID)
 	if err != nil {
 		if !errors.Is(err, repository.ErrNotFound) {
 			log.Printf("web: load session user: %v", err)
@@ -137,10 +119,6 @@ func (h *Handler) LoginPage(w http.ResponseWriter, r *http.Request) {
 // in the same time, so the form does not reveal which emails have accounts. Too many
 // failures from one client get 429 with Retry-After.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
-	if h.accounts == nil {
-		http.NotFound(w, r)
-		return
-	}
 	if !parseForm(w, r) {
 		return
 	}
@@ -150,7 +128,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := clientIP(r)
-	if ok, wait := h.limiter.Allow(ip, form.Email); !ok {
+	if ok, wait := h.Logins.Allow(ip, form.Email); !ok {
 		minutes := int(math.Ceil(wait.Minutes()))
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 		form.Error = "Too many sign-in attempts from your network. Try again in " + strconv.Itoa(minutes) + " min."
@@ -158,19 +136,19 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := auth.Authenticate(r.Context(), h.accounts, form.Email, r.FormValue("password"))
+	user, err := auth.Authenticate(r.Context(), h.Users, form.Email, r.FormValue("password"))
 	if errors.Is(err, auth.ErrInvalidCredentials) {
-		h.limiter.Failed(ip, form.Email)
+		h.Logins.Failed(ip, form.Email)
 		form.Error = "Invalid email or password."
 		h.renderLogin(w, r, form, http.StatusUnauthorized)
 		return
 	}
 	if err != nil {
-		h.limiter.Canceled(ip, form.Email)
+		h.Logins.Canceled(ip, form.Email)
 		serverError(w, err)
 		return
 	}
-	h.limiter.Succeeded(ip, form.Email)
+	h.Logins.Succeeded(ip, form.Email)
 	h.startSession(w, r, user, form.Next)
 }
 

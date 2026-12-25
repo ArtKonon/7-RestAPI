@@ -27,9 +27,7 @@ templ RegisterContent(form RegisterForm, viewer partials.Viewer) {
 			<h1>Create account</h1>
 			<p class="muted-text">A new account is a reader account. An administrator gives the librarian role to library staff.</p>
 		</header>
-		if !viewer.SignInEnabled {
-			@partials.ErrorState("Registration is not available: this catalog runs without user accounts.")
-		} else if viewer.SignedIn() {
+		if viewer.SignedIn() {
 			<p class="welcome-text">You are signed in as { viewer.Email } ({ viewer.Role }). Sign out to create another account.</p>
 		} else {
 			if form.Error != "" {
@@ -63,8 +61,8 @@ templ RegisterContent(form RegisterForm, viewer partials.Viewer) {
 	</main>
 }
 
-// withNext adds the local path next to an account page link, so the visitor returns
-// to the page they came from.
+// withNext returns the address of an account page with ?next=, so the visitor returns to
+// the page they came from.
 func withNext(path, next string) string {
 	if next == "" {
 		return path

@@ -25,9 +25,7 @@ templ LoginContent(form LoginForm, viewer partials.Viewer) {
 			<h1>Sign in</h1>
 			<p class="muted-text">Librarians and administrators sign in to change the catalog. Reading the catalog needs no account.</p>
 		</header>
-		if !viewer.SignInEnabled {
-			@partials.ErrorState("Sign-in is not available: this catalog runs without user accounts.")
-		} else if viewer.SignedIn() {
+		if viewer.SignedIn() {
 			<p class="welcome-text">Signed in as { viewer.Email } ({ viewer.Role }).</p>
 			if !viewer.CanEdit {
 				<p class="muted-text">This account can read the catalog. Ask an administrator for the librarian role to change it.</p>

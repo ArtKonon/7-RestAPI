@@ -21,22 +21,18 @@ import (
 	webasset "libratrack/web"
 )
 
-// NewRouter returns the course-contract API (docs/assignment.md, section 3) on a new, empty
-// in-memory store, plus the HTML catalog on the same store. Every call has its own
-// storage. The autotests use only this function.
+// NewRouter returns the API of the course contract (docs/assignment.md, section 3). Every
+// call has its own, empty storage in memory. Only the course autotests use this function;
+// the server runs NewRouterWithDB.
 func NewRouter() http.Handler {
-	books := repository.NewInMemoryBookRepository()
 	router := newBaseRouter(nil)
-
-	flat := handler.NewFlatBookHandler(books)
+	books := handler.NewFlatBookHandler()
 	api := router.Group("/api/v1")
-	api.POST("/books", flat.Create)
-	api.GET("/books", flat.List)
-	api.GET("/books/:id", flat.Get)
-	api.PUT("/books/:id", flat.Update)
-	api.DELETE("/books/:id", flat.Delete)
-
-	registerWebRoutes(router, webhandler.NewHandler(books))
+	api.POST("/books", books.Create)
+	api.GET("/books", books.List)
+	api.GET("/books/:id", books.Get)
+	api.PUT("/books/:id", books.Update)
+	api.DELETE("/books/:id", books.Delete)
 	return router
 }
 
@@ -62,8 +58,8 @@ func WithTrustedProxies(proxies []string) Option {
 	return func(o *options) { o.trustedProxies = proxies }
 }
 
-// NewRouterWithDB returns the server API on PostgreSQL. It only stores db, so it can
-// be called with a zero gorm.DB in tests.
+// NewRouterWithDB returns the server: the JSON API and the HTML pages on PostgreSQL. It
+// only stores db, so tests can call it with a zero gorm.DB.
 func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	var o options
 	for _, opt := range opts {
@@ -71,16 +67,18 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	}
 
 	books := repository.NewGormBookRepository(db)
-	bookHandler := handler.NewBookHandler(books)
-	categoryHandler := handler.NewCategoryHandler(repository.NewCategoryRepository(db))
-	authorHandler := handler.NewAuthorHandler(repository.NewAuthorRepository(db))
-	copyHandler := handler.NewCopyHandler(repository.NewCopyRepository(db))
+	authors := repository.NewAuthorRepository(db)
 	users := repository.NewUserRepository(db)
 	// One limiter of each kind for the API and the HTML forms, so both entry points
 	// count the same attempts.
-	loginLimiter := ratelimit.NewLoginLimiter()
-	registrationLimiter := ratelimit.NewRegistrationLimiter()
-	authHandler := handler.NewAuthHandler(users, loginLimiter, registrationLimiter)
+	logins := ratelimit.NewLoginLimiter()
+	registrations := ratelimit.NewRegistrationLimiter()
+
+	bookHandler := handler.NewBookHandler(books)
+	categoryHandler := handler.NewCategoryHandler(repository.NewCategoryRepository(db))
+	authorHandler := handler.NewAuthorHandler(authors)
+	copyHandler := handler.NewCopyHandler(repository.NewCopyRepository(db))
+	authHandler := handler.NewAuthHandler(users, logins, registrations)
 	userHandler := handler.NewUserHandler(users)
 	loanHandler := handler.NewLoanHandler(repository.NewLoanRepository(db), users)
 
@@ -131,13 +129,14 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	admin.GET("/users", userHandler.List)
 	admin.PUT("/users/:id/role", userHandler.UpdateRole)
 
-	web := webhandler.NewHandler(books,
-		webhandler.WithAccounts(users),
-		webhandler.WithEditorsOnly(o.requireAuthForWrites),
-		webhandler.WithLoginLimiter(loginLimiter),
-		webhandler.WithRegistrationLimiter(registrationLimiter),
-	)
-	registerWebRoutes(router, web)
+	registerWebRoutes(router, &webhandler.Handler{
+		Books:         books,
+		Authors:       authors,
+		Users:         users,
+		EditorsOnly:   o.requireAuthForWrites,
+		Logins:        logins,
+		Registrations: registrations,
+	})
 	return router
 }
 

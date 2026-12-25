@@ -4,7 +4,7 @@ Scope: the server started with `go run ./cmd/api` (`app.NewRouterWithDB`): the J
 API, the web UI, configuration and the database layer. The in-memory course router
 (`app.NewRouter`) has no accounts and is out of scope.
 
-Date: 2026-12-24. Code: the changes after commit `b3259e6`. The access rules are in
+Date: 2026-12-25. Code: the changes after commit `06ed550`. The access rules are in
 [security_design.txt](security_design.txt).
 
 Status values: **Fixed** (the code closes the issue, and a test checks it where a test
@@ -30,7 +30,7 @@ trade-off, kept on purpose).
 | 13 | No way to create the first admin safely | Medium | Fixed |
 | 14 | Slow clients and large bodies (no timeouts or limits) | Medium | Fixed |
 | 15 | Internal details in error responses | Medium | Fixed |
-| 16 | Data race in the in-memory store | Medium | Fixed |
+| 16 | Data race in the in-memory catalog of the course router | Medium | Fixed |
 | 17 | Third-party script loaded without integrity check | Low | Fixed |
 | 18 | Passwords in logs | Low | Fixed |
 | 19 | API role changes took effect only at the next sign-in | Medium | Fixed |
@@ -73,15 +73,16 @@ trade-off, kept on purpose).
   `RequireRole(librarian, admin)` when `REQUIRE_AUTH_FOR_WRITES` is `true`, which is the
   default. The web forms use the same rule through `RequireEditor`. `false` is meant
   only for demos and the course smoke test; the server logs a warning.
-- Tests: `TestPostgresAPI_Access` (every API route for every role, with the protection on
-  and off), `TestProtectedWebRoutesSendAnonymousVisitorsToSignIn`, `TestRequireEditor`,
+- Tests: `TestAccessToEveryRoute` (every route of the API and of the web UI for every
+  role, with the protection on and off), `TestRequireEditor`,
+  `TestProtectedWebRoutesSendAnonymousVisitorsToSignIn`,
   `TestBooksPageShowsEditActionsOnlyToEditors`, `TestLoad_Defaults`.
 
 ### 3. No role checks (RBAC)
 - Severity: High. Status: Fixed.
 - Fix: `AuthMiddleware` validates the bearer token and runs before `RequireRole`, which
   answers `401` without a valid token and `403` for a role that is not allowed.
-- Tests: `TestAuthMiddleware`, `TestRequireRoleTable`, `TestPostgresAPI_Access`.
+- Tests: `TestAuthMiddleware`, `TestRequireRoleTable`, `TestAccessToEveryRoute`.
 
 ### 4. SQL injection in the role update
 - Severity: High. Status: Fixed.
@@ -113,7 +114,8 @@ trade-off, kept on purpose).
   password. The API and the web form share the counters. A successful sign-in resets
   only the counter of that email.
 - Tests: `TestLogin_ThrottlesRepeatedFailures`, `TestLogin_SuccessResetsTheAccountCounter`,
-  `TestLoginIsThrottledAfterRepeatedFailures`, `TestLoginLimiter`.
+  `TestLoginLimitHoldsForParallelGuesses` (the API and the web form together),
+  `TestLoginLimiter`.
 
 ### 8. Client address spoofing with `X-Forwarded-For`
 - Severity: Medium. Status: Fixed.
@@ -138,8 +140,8 @@ trade-off, kept on purpose).
 - The first fix was incomplete: `/./\host` passed the check, `http.Redirect` shortened
   it to `/\host`, and browsers read that as another site. Found on 2026-12-21, fixed on
   2026-12-22. The new test checks the `Location` header, not only the check function.
-- Tests: `TestSafeNextAcceptsOnlyLocalPaths`, `TestSignInNeverRedirectsToAnotherSite`,
-  `TestRegisterIgnoresForeignNext`.
+- Tests: `TestSafeNextAcceptsOnlyLocalPaths`, `TestSignInNeverRedirectsToAnotherSite`
+  (sign-in and registration).
 
 ### 11. Mass assignment through model binding
 - Severity: Medium. Status: Fixed.
@@ -176,12 +178,16 @@ trade-off, kept on purpose).
   `404`, `409` or `422` instead of raw driver text.
 - Tests: `TestBooks_ValidationAndErrorMapping`, course tests of stage 2.
 
-### 16. Data race in the in-memory store
+### 16. Data race in the in-memory catalog of the course router
 - Severity: Medium. Status: Fixed.
-- Fix: the in-memory repository returns copies, so two requests never write the same
-  memory.
-- Tests: `TestInMemoryBookRepository_DoesNotShareMemory`,
-  `TestInMemoryBookRepository_ConcurrentAccess` (run with `-race`).
+- Finding: the in-memory store handed out its own records, so parallel requests could
+  read and write the same memory. Only the course router used this store; the server runs
+  on PostgreSQL.
+- Fix: on 2026-12-02 the store began to return copies. On 2026-12-25 it was removed: the
+  course router keeps its books in `FlatBookHandler`, and every request holds a lock
+  until its answer is written.
+- Tests: `TestStage5_ConcurrentReadsAndWritesAreRaceFree`,
+  `TestStage5_ConcurrentCreatesGetUniqueIDs` (run with `-race`).
 
 ### 17. Third-party script without integrity check
 - Severity: Low. Status: Fixed.
@@ -203,8 +209,7 @@ trade-off, kept on purpose).
   The role in the token is now only information for the client. The web UI already
   worked this way.
 - Tests: `TestAuthMiddleware` (cases "role comes from the database", "removed
-  account", "database failure"), `TestPostgresAPI_RoleChange`,
-  `TestRoleIsReadOnEveryRequest` (web).
+  account", "database failure"), `TestRoleIsReadOnEveryRequest` (the API and the pages).
 
 ### 20. No security headers
 - Severity: Medium. Status: Fixed.
@@ -232,7 +237,8 @@ trade-off, kept on purpose).
   the password hash (a new account or a taken email); a malformed email or a short
   password does not count, so a visitor can correct a typo.
 - Tests: `TestRegister_LimitedPerAddress`, `TestRegister_LimitCountsTakenEmailsButNotTypos`,
-  `TestRegisterIsLimitedPerAddress` (web), `TestRegistrationLimiter`.
+  `TestRegisterIsLimitedPerAddress` (the API and the web form together),
+  `TestRegistrationLimiter`.
 
 ### 25. Emails and password hashes in the SQL log
 - Severity: Medium. Status: Fixed (2026-12-22).
@@ -294,8 +300,9 @@ trade-off, kept on purpose).
   check. A right password, a server error or a typo in a registration frees the place.
   IPv6 clients are counted by /64. The key holds a SHA-256 hash of the email.
 - Tests: `TestLogin_LimitHoldsForParallelGuesses`, `TestLoginLimitHoldsForParallelGuesses`
-  (web), `TestRegister_LimitHoldsForParallelRequests`, `TestLogin_ServerErrorsDoNotCount`,
-  `TestNetworkOf`, `TestLoginLimiterDoesNotStoreTheEmail`.
+  (the API and the web form together), `TestRegister_LimitHoldsForParallelRequests`,
+  `TestLogin_ServerErrorsDoNotCount`, `TestNetworkOf`,
+  `TestLoginLimiterDoesNotStoreTheEmail`.
 
 ### 30. The last administrator could lose the role
 - Severity: Low. Status: Fixed (2026-12-22).
@@ -318,21 +325,21 @@ trade-off, kept on purpose).
   change.
 
 ### 33. Line breaks from the address reached the request log
-- Severity: Low. Status: Fixed (2026-12-24).
+- Severity: Low. Status: Fixed (2026-12-25).
 - Finding: the request log printed the decoded path, so `%0A` in an address started a new
   line and could imitate another log entry.
 - Fix: the log holds the path as it was sent (escaped).
 - Tests: `TestLoggerWritesOneLineForEveryAddress`.
 
 ### 34. Compose opened the PostgreSQL port on every interface
-- Severity: Low. Status: Fixed (2026-12-24).
+- Severity: Low. Status: Fixed (2026-12-25).
 - Finding: `docker-compose.yml` published port 5432 with a well-known password, so anyone
   in the same network could read and change the database.
 - Fix: the port is open only on `127.0.0.1`. A database container that was created before
   the change keeps the old port until `docker compose up -d` creates it again.
 
 ### 37. One person could lock everybody at a shared address out
-- Severity: Medium. Status: Fixed (2026-12-24).
+- Severity: Medium. Status: Fixed (2026-12-25).
 - Finding: 20 wrong passwords from one address closed sign-in for that address for 15
   minutes. Behind NAT, and in Docker Desktop, all users have one address.
 - Fix: the limit of an address is 100. The limit of 5 for one email stays, so guessing the
@@ -341,14 +348,14 @@ trade-off, kept on purpose).
 - Tests: `TestLoginLimiterLeavesRoomForASharedAddress`, `TestLoginLimiter`.
 
 ### 38. Swagger UI kept the token in the browser
-- Severity: Low. Status: Fixed (2026-12-24).
+- Severity: Low. Status: Fixed (2026-12-25).
 - Finding: `persistAuthorization` stored the bearer token in `localStorage`, so the next
   person at a shared computer could use it until it expired.
 - Fix: the option is off. A reload of the page forgets the token.
 - Tests: `TestSwaggerDoesNotKeepTheToken`.
 
 ### 39. The panic log could hold the session cookie
-- Severity: Low. Status: Fixed (2026-12-24).
+- Severity: Low. Status: Fixed (2026-12-25).
 - Finding: Gin wrote its own record of a panic. With `GIN_MODE=debug` it holds the request
   headers. Gin hides only `Authorization`, so the session cookie stayed readable. Every
   panic was also logged twice.
@@ -356,7 +363,7 @@ trade-off, kept on purpose).
 - Tests: `TestRecoveryLogsAPanicOnceAndWithoutTheRequest`.
 
 ### 40. A new `ADMIN_PASSWORD` was ignored without a message
-- Severity: Low. Status: Fixed (2026-12-24).
+- Severity: Low. Status: Fixed (2026-12-25).
 - Finding: `ADMIN_PASSWORD` is used only to create the account. After a change of the value
   the old password still worked, and nothing told the operator.
 - Fix: the server logs a warning at startup. There is no way yet to change a password.

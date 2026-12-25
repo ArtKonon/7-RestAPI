@@ -180,10 +180,11 @@ already set in the environment take priority over `.env`. Without a `.env` file 
 server reads the environment only.
 
 ```sh
-go test -race ./...           # unit tests, no database needed
+go test -race ./...           # without a database: the course contract and the unit tests
 gofmt -l . && go vet ./...
 
-# Tests of the repositories and the API on PostgreSQL: use a separate database.
+# The other tests need PostgreSQL: the pages, the API and the SQL. They are skipped
+# without TEST_DATABASE_URL. Use a separate database.
 docker exec libratrack-postgres createdb -U libratrack libratrack_test
 TEST_DATABASE_URL='postgres://libratrack:libratrack@localhost:5432/libratrack_test?sslmode=disable' \
   go test -race ./...
@@ -197,9 +198,10 @@ TEST_DATABASE_URL='postgres://libratrack:libratrack@localhost:5432/libratrack_te
   migrations at startup; the CLI works too:
   `migrate -path migrations -database "$DATABASE_URL" up`.
 - **Database tests** use `internal/testdb`: each test runs in a transaction that is
-  rolled back or in a schema of its own that is dropped, so nothing is left behind. A
-  new API route must be added to the access table in `internal/app/postgres_test.go`;
-  the test fails until it is there.
+  rolled back or in a schema of its own that is dropped, so nothing is left behind. The
+  tests in `internal/app` send HTTP requests to the whole server, as a client does. A new
+  route, a page or an API method, must be added to the access table in
+  `internal/app/postgres_test.go`; the test fails until it is there.
 
 Project layout:
 
@@ -207,7 +209,7 @@ Project layout:
 cmd/api/              entry point: config, migrations, admin account, graceful shutdown
 internal/app/         routers: NewRouterWithDB (product) and NewRouter (course contract)
 internal/handler/     JSON API handlers; handler/web serves the HTML pages
-internal/repository/  PostgreSQL (GORM) and in-memory repositories, migration runner
+internal/repository/  the PostgreSQL stores (GORM) and the migration runner
 internal/auth/        bcrypt passwords, JWT, sign-in and registration
 internal/middleware/  logging, panic recovery, CORS, JWT authentication, roles
 internal/ratelimit/   limits for failed sign-ins and for registrations
@@ -233,11 +235,12 @@ docs/                 assignment text and code review
 ## Course contract
 
 The course autotests call only `app.NewRouter()`. It serves the contract of
-[docs/assignment.md](docs/assignment.md), section 3: an in-memory store and flat books
-(`author` and `category` are strings, `?category=` filters the list). The product
-server (`cmd/api`) uses `app.NewRouterWithDB()` with the relational model
-(`category_id`, `author_ids`). `NewRouter()` stays as a fixture for the course tests;
-it is not part of the product.
+[docs/assignment.md](docs/assignment.md), section 3: flat books (`author` and `category`
+are strings, `?category=` filters the list) that are kept in memory. These five routes and
+their storage are in one file,
+[flat_book_handler.go](internal/handler/flat_book_handler.go), and no other code depends
+on it. The product server (`cmd/api`) uses `app.NewRouterWithDB()` with the relational
+model (`category_id`, `author_ids`) on PostgreSQL.
 
 ## Design decisions
 
@@ -263,7 +266,8 @@ it is not part of the product.
   its /64 network, so the network counts as one address.
 - **Admin account.** Registration is public and does not confirm the email, so a
   stranger can own the account of `ADMIN_EMAIL` before it is set. Therefore the server
-  gives such an account the admin role only if `ADMIN_PASSWORD` is its password.
+  gives such an account the admin role only if `ADMIN_PASSWORD` is its password. Without
+  `ADMIN_PASSWORD` it gives the role and names the account in the log.
 - **Browser protections.** Every response has a strict `Content-Security-Policy`
   (scripts, styles and requests only from this server, no inline script, no framing),
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and

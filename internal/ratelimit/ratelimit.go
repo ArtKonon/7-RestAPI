@@ -129,7 +129,7 @@ func (l *limiter) sweep(now time.Time) {
 
 // networkOf returns the key of a client address. An IPv6 client usually has a whole
 // /64 network and can change its address inside it at will, so the network is the
-// client. An IPv4 address stays as it is, also when it is written as IPv6.
+// client. An IPv4 address is its own key, also when it is written as IPv6.
 func networkOf(ip string) string {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
@@ -159,8 +159,7 @@ const (
 // one source guessing one password). The pair, not the email alone, is the key, so an
 // attacker cannot lock a real user out from another network.
 //
-// Allow starts an attempt; Failed, Succeeded or Canceled ends it. A nil LoginLimiter
-// allows everything.
+// Allow starts an attempt; Failed, Succeeded or Canceled ends it.
 type LoginLimiter struct {
 	attempts *limiter
 }
@@ -173,18 +172,12 @@ func NewLoginLimiter() *LoginLimiter {
 // Allow reports whether a sign-in from ip for email may be checked now and, when it
 // may not, how long to wait.
 func (l *LoginLimiter) Allow(ip, email string) (bool, time.Duration) {
-	if l == nil {
-		return true, 0
-	}
 	network, account := loginKeys(ip, email)
 	return l.attempts.start(quota{network, LoginFailuresPerIP}, quota{account, LoginFailuresPerAccount})
 }
 
 // Failed ends an attempt with a wrong email or password. Only these count.
 func (l *LoginLimiter) Failed(ip, email string) {
-	if l == nil {
-		return
-	}
 	network, account := loginKeys(ip, email)
 	l.attempts.finish(true, network, account)
 }
@@ -193,9 +186,6 @@ func (l *LoginLimiter) Failed(ip, email string) {
 // account from this address. The failures of the address stay: one valid account must
 // not reset the count for guesses at other accounts.
 func (l *LoginLimiter) Succeeded(ip, email string) {
-	if l == nil {
-		return
-	}
 	network, account := loginKeys(ip, email)
 	l.attempts.finish(false, network)
 	l.attempts.forget(account)
@@ -204,9 +194,6 @@ func (l *LoginLimiter) Succeeded(ip, email string) {
 // Canceled ends an attempt that the server could not check, for example because the
 // database did not answer.
 func (l *LoginLimiter) Canceled(ip, email string) {
-	if l == nil {
-		return
-	}
 	network, account := loginKeys(ip, email)
 	l.attempts.finish(false, network, account)
 }
@@ -231,8 +218,7 @@ const (
 // hash and may create an account, and its answer shows whether an email is taken,
 // so a limit slows down spam accounts, CPU load and email probing alike.
 //
-// Allow starts an attempt; Attempted or Canceled ends it. A nil RegistrationLimiter
-// allows everything.
+// Allow starts an attempt; Attempted or Canceled ends it.
 type RegistrationLimiter struct {
 	attempts *limiter
 }
@@ -244,26 +230,17 @@ func NewRegistrationLimiter() *RegistrationLimiter {
 
 // Allow reports whether ip may register now and, when it may not, how long to wait.
 func (l *RegistrationLimiter) Allow(ip string) (bool, time.Duration) {
-	if l == nil {
-		return true, 0
-	}
 	return l.attempts.start(quota{networkOf(ip), RegistrationsPerIP})
 }
 
 // Attempted ends a registration that reached the password hash: a new account, a taken
 // email or a server error after it.
 func (l *RegistrationLimiter) Attempted(ip string) {
-	if l == nil {
-		return
-	}
 	l.attempts.finish(true, networkOf(ip))
 }
 
 // Canceled ends a registration with rejected input (a malformed email, a short
 // password). It is not counted, so a visitor can correct a typo.
 func (l *RegistrationLimiter) Canceled(ip string) {
-	if l == nil {
-		return
-	}
 	l.attempts.finish(false, networkOf(ip))
 }

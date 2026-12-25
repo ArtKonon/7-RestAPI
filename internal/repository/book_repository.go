@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"errors"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -27,19 +26,7 @@ type BookFilter struct {
 	Limit int
 }
 
-// AuthorFilter narrows ListAuthors. Zero values mean "no restriction".
-type AuthorFilter struct {
-	// Search is a case-insensitive substring of the name, the bio or a book title.
-	Search string
-	Offset int
-	// Limit is the page size; 0 means no limit.
-	Limit int
-	// BookLimit is how many books to load for every author; 0 means all.
-	BookLimit int
-}
-
-// BookRepository stores books. InMemoryBookRepository backs app.NewRouter and the
-// tests, the PostgreSQL implementation backs the server.
+// BookRepository stores books.
 //
 // On writes the category and the authors of a book are resolved like this: a
 // reference with a non-zero ID must point to an existing row (otherwise
@@ -55,22 +42,8 @@ type BookRepository interface {
 	Delete(ctx context.Context, id int) error
 	// List returns the books that match filter, ordered by id.
 	List(ctx context.Context, filter BookFilter) ([]model.Book, error)
-	// BookPosition returns the place of a book in the unfiltered List, starting at 1.
-	BookPosition(ctx context.Context, id int) (int, error)
-
-	// The methods below serve the web catalog, which shows authors together with their
-	// books. The JSON API uses AuthorRepository.
-
-	// ListAuthors returns the authors with at least one book that match filter, ordered
-	// by id. Author.Books holds the id and the title of the books, ordered by title.
-	ListAuthors(ctx context.Context, filter AuthorFilter) ([]model.Author, error)
-	// AuthorPosition returns the place of an author in the unfiltered ListAuthors,
-	// starting at 1.
-	AuthorPosition(ctx context.Context, id int) (int, error)
-	GetAuthor(ctx context.Context, id int) (model.Author, error)
-	// UpdateAuthor sets the name and the bio of one author. Names are not unique, so
-	// another author may have the same name. A nil or blank bio removes the biography.
-	UpdateAuthor(ctx context.Context, id int, name string, bio *string) error
+	// Position returns the place of a book in the unfiltered List, starting at 1.
+	Position(ctx context.Context, id int) (int, error)
 }
 
 type gormBookRepository struct {
@@ -205,96 +178,10 @@ func (r *gormBookRepository) List(ctx context.Context, filter BookFilter) ([]mod
 	return books, nil
 }
 
-func (r *gormBookRepository) BookPosition(ctx context.Context, id int) (int, error) {
+func (r *gormBookRepository) Position(ctx context.Context, id int) (int, error) {
 	var position int64
 	err := r.db.WithContext(ctx).Model(&model.Book{}).Where("id <= ?", id).Count(&position).Error
 	return int(position), translate(err)
-}
-
-// authorHasBooks selects the authors that ListAuthors shows.
-const authorHasBooks = "EXISTS (SELECT 1 FROM book_authors ba WHERE ba.author_id = authors.id)"
-
-func (r *gormBookRepository) ListAuthors(ctx context.Context, filter AuthorFilter) ([]model.Author, error) {
-	db := r.db.WithContext(ctx)
-	query := db.Where(authorHasBooks).Order("authors.id")
-	if pattern := likePattern(filter.Search); pattern != "" {
-		query = query.Where(`(LOWER(authors.full_name) LIKE ? OR LOWER(authors.bio) LIKE ?
-			OR EXISTS (SELECT 1 FROM book_authors ba JOIN books b ON b.id = ba.book_id
-				WHERE ba.author_id = authors.id AND LOWER(b.title) LIKE ?))`, pattern, pattern, pattern)
-	}
-
-	authors := make([]model.Author, 0)
-	if err := window(query, filter.Offset, filter.Limit).Find(&authors).Error; err != nil {
-		return nil, translate(err)
-	}
-	if err := loadTitles(db, authors, filter.BookLimit); err != nil {
-		return nil, translate(err)
-	}
-	return authors, nil
-}
-
-// loadTitles fills Author.Books with one query. It numbers the books of every author, so
-// the limit works for each author; a Preload would read all books of all authors.
-func loadTitles(db *gorm.DB, authors []model.Author, limit int) error {
-	if len(authors) == 0 {
-		return nil
-	}
-	if limit <= 0 {
-		limit = math.MaxInt
-	}
-	ids := make([]int, len(authors))
-	byID := make(map[int]*model.Author, len(authors))
-	for i := range authors {
-		ids[i] = authors[i].ID
-		byID[authors[i].ID] = &authors[i]
-	}
-
-	var rows []struct {
-		AuthorID int
-		ID       int
-		Title    string
-	}
-	err := db.Raw(`SELECT author_id, id, title
-		FROM (
-			SELECT ba.author_id, books.id, books.title,
-				ROW_NUMBER() OVER (PARTITION BY ba.author_id ORDER BY books.title, books.id) AS place
-			FROM book_authors ba JOIN books ON books.id = ba.book_id
-			WHERE ba.author_id IN ?) numbered
-		WHERE place <= ?
-		ORDER BY author_id, place`, ids, limit).Scan(&rows).Error
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		author := byID[row.AuthorID]
-		author.Books = append(author.Books, model.Book{ID: row.ID, Title: row.Title})
-	}
-	return nil
-}
-
-func (r *gormBookRepository) AuthorPosition(ctx context.Context, id int) (int, error) {
-	var position int64
-	err := r.db.WithContext(ctx).Model(&model.Author{}).Where(authorHasBooks).Where("authors.id <= ?", id).Count(&position).Error
-	return int(position), translate(err)
-}
-
-func (r *gormBookRepository) GetAuthor(ctx context.Context, id int) (model.Author, error) {
-	return NewAuthorRepository(r.db).GetByID(ctx, id)
-}
-
-func (r *gormBookRepository) UpdateAuthor(ctx context.Context, id int, name string, bio *string) error {
-	result := r.db.WithContext(ctx).Model(&model.Author{}).Where("id = ?", id).Updates(map[string]any{
-		"full_name":  name,
-		"bio":        normalizeBio(bio),
-		"updated_at": time.Now(),
-	})
-	if result.Error != nil {
-		return translate(result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // window limits query to one page of rows. A zero limit means all rows.
@@ -446,15 +333,4 @@ func linkAuthors(tx *gorm.DB, bookID int, authors []model.Author) error {
 // sortAuthors gives the preloaded authors a stable order.
 func sortAuthors(book *model.Book) {
 	sort.Slice(book.Authors, func(i, j int) bool { return book.Authors[i].ID < book.Authors[j].ID })
-}
-
-func normalizeBio(bio *string) *string {
-	if bio == nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(*bio)
-	if trimmed == "" {
-		return nil
-	}
-	return &trimmed
 }

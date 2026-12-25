@@ -26,7 +26,7 @@ type AuthHandler struct {
 }
 
 // NewAuthHandler returns a handler backed by users. limiter throttles failed logins
-// and registrations limits new accounts per client; nil turns either limit off.
+// and registrations limits new accounts per client.
 func NewAuthHandler(users repository.UserRepository, limiter *ratelimit.LoginLimiter, registrations *ratelimit.RegistrationLimiter) *AuthHandler {
 	return &AuthHandler{users: users, limiter: limiter, registrations: registrations}
 }

@@ -20,10 +20,6 @@ func (h *Handler) RegisterPage(w http.ResponseWriter, r *http.Request) {
 // once; an invalid form is shown again with the error and without the passwords.
 // Too many registrations from one client get 429 with Retry-After.
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
-	if h.accounts == nil {
-		http.NotFound(w, r)
-		return
-	}
 	if !parseForm(w, r) {
 		return
 	}
@@ -38,7 +34,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if ok, wait := h.registrations.Allow(ip); !ok {
+	if ok, wait := h.Registrations.Allow(ip); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 		form.Error = "Too many registration attempts from your network. Try again in " +
 			strconv.Itoa(int(math.Ceil(wait.Minutes()))) + " min."
@@ -46,11 +42,11 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := auth.Register(r.Context(), h.accounts, form.Email, password)
+	user, err := auth.Register(r.Context(), h.Users, form.Email, password)
 	if auth.IsInputError(err) {
-		h.registrations.Canceled(ip)
+		h.Registrations.Canceled(ip)
 	} else {
-		h.registrations.Attempted(ip)
+		h.Registrations.Attempted(ip)
 	}
 	if message, status := registrationError(err, password); message != "" {
 		form.Error = message

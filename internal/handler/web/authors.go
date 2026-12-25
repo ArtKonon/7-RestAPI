@@ -19,7 +19,7 @@ const booksPerAuthor = 10
 // search matches the name, the bio and the book titles.
 func (h *Handler) AuthorsPage(w http.ResponseWriter, r *http.Request) {
 	list := parseListRequest(r, "/authors")
-	authors, err := h.repo.ListAuthors(r.Context(), repository.AuthorFilter{
+	authors, err := h.Authors.ListWithBooks(r.Context(), repository.AuthorFilter{
 		Search: list.query, Offset: list.offset(), Limit: pageSize + 1,
 		BookLimit: booksPerAuthor + 1, // the extra book tells that there are more
 	})
@@ -59,7 +59,7 @@ func (h *Handler) EditAuthorPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid author id", http.StatusBadRequest)
 		return
 	}
-	author, err := h.repo.GetAuthor(r.Context(), id)
+	author, err := h.Authors.GetByID(r.Context(), id)
 	if errors.Is(err, repository.ErrNotFound) {
 		http.Error(w, "author not found", http.StatusNotFound)
 		return
@@ -89,7 +89,7 @@ func (h *Handler) UpdateAuthor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := h.repo.UpdateAuthor(r.Context(), id, form.Name, &form.Bio)
+	err := h.Authors.Update(r.Context(), id, form.Name, &form.Bio)
 	switch {
 	case errors.Is(err, repository.ErrNotFound):
 		http.Error(w, "author not found", http.StatusNotFound)
@@ -103,7 +103,7 @@ func (h *Handler) UpdateAuthor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	position, err := h.repo.AuthorPosition(r.Context(), id)
+	position, err := h.Authors.Position(r.Context(), id)
 	if err != nil {
 		log.Printf("web: position of author %d: %v", id, err) // the author is saved, so open page 1
 	}

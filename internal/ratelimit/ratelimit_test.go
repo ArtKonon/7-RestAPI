@@ -170,7 +170,7 @@ func TestLoginLimiterLeavesRoomForASharedAddress(t *testing.T) {
 	}
 }
 
-// One attempt more than the limit is possible only when an earlier one did not count.
+// Only a failure counts. A success also clears the failures of the account.
 func TestLoginLimiterOutcomes(t *testing.T) {
 	const ip, email = "10.0.0.1", "me@example.com"
 	tests := []struct {
@@ -273,22 +273,5 @@ func TestRegistrationLimiter(t *testing.T) {
 	clock.advance(RegistrationWindow)
 	if ok, _ := l.Allow(ip); !ok {
 		t.Fatal("the address must be allowed again after the window")
-	}
-}
-
-func TestNilLimitersAllowEverything(t *testing.T) {
-	var logins *LoginLimiter
-	var registrations *RegistrationLimiter
-	for i := 0; i <= LoginFailuresPerIP; i++ {
-		okLogin, _ := logins.Allow("192.0.2.1", "a@example.com")
-		okRegistration, _ := registrations.Allow("192.0.2.1")
-		if !okLogin || !okRegistration {
-			t.Fatal("a nil limiter must allow every attempt")
-		}
-		logins.Failed("192.0.2.1", "a@example.com")
-		logins.Succeeded("192.0.2.1", "a@example.com")
-		logins.Canceled("192.0.2.1", "a@example.com")
-		registrations.Attempted("192.0.2.1")
-		registrations.Canceled("192.0.2.1")
 	}
 }

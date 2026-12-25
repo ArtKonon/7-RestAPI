@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // The login limiter counts by client address, so a client must not be able to set
@@ -24,7 +25,7 @@ func TestClientIPTrustsOnlyConfiguredProxies(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			router := newBaseRouter(tt.proxies)
+			router := NewRouterWithDB(&gorm.DB{}, WithTrustedProxies(tt.proxies)).(*gin.Engine)
 			router.GET("/ip", func(c *gin.Context) { c.String(http.StatusOK, c.ClientIP()) })
 			req := httptest.NewRequest(http.MethodGet, "/ip", nil)
 			req.RemoteAddr = tt.peer

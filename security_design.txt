@@ -42,12 +42,10 @@ Admin only
 - GET  /users
 - PUT  /users/{id}/role
 
-A test calls every API route as a visitor, a reader, a librarian and an admin and
-compares the answers with this matrix. A route that is not in its table fails the test.
-
 Web access matrix
 Public
-- GET  /, /clock, /books, /authors, /login, /register, /static/*, /swagger/*
+- GET  /, /clock, /books, /authors, /login, /register, /static/*, /swagger, /swagger/*,
+  /health
 - POST /login, /register, /logout
 
 Librarian or admin (REQUIRE_AUTH_FOR_WRITES=true, the default)
@@ -56,6 +54,10 @@ Librarian or admin (REQUIRE_AUTH_FOR_WRITES=true, the default)
 - DELETE /books/{id}
 - A visitor without a session is sent to /login (htmx: HX-Redirect). A signed-in
   reader gets 403.
+
+A test calls every route of the server, API and web, as a visitor, a reader, a librarian
+and an admin. It has the rules of both matrices in a table. A route that is not in the
+table fails the test.
 
 API authentication
 - POST /auth/login returns a JWT signed with HS256 by JWT_SECRET. The token holds the

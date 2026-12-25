@@ -1,124 +1,19 @@
 package app_test
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 
 	"libratrack/internal/app"
-	"libratrack/internal/auth"
 	"libratrack/internal/model"
-	"libratrack/internal/repository"
-	"libratrack/internal/testdb"
 )
 
-// product is the server on a database schema of its own. These tests check routes,
-// access rules, handlers and SQL together; the tests of each layer use stubs.
-type product struct {
-	t      *testing.T
-	db     *gorm.DB
-	router http.Handler
-}
-
-func newProduct(t *testing.T) product {
-	t.Helper()
-	db := testdb.Schema(t)
-	t.Setenv("JWT_SECRET", "app-test-secret-0123456789abcdef")
-	return product{t: t, db: db, router: app.NewRouterWithDB(db, app.WithAuthForWrites(true))}
-}
-
-// account creates an account with the role and returns its id and a token.
-func (p product) account(email, role string) (int, string) {
-	p.t.Helper()
-	user := model.User{Email: email, Role: role}
-	if err := repository.NewUserRepository(p.db).Create(context.Background(), &user); err != nil {
-		p.t.Fatalf("create %s: %v", email, err)
-	}
-	token, err := auth.GenerateToken(user.ID, user.Role, time.Hour)
-	if err != nil {
-		p.t.Fatalf("token for %s: %v", email, err)
-	}
-	return user.ID, token
-}
-
-// send makes a request; an empty token means no Authorization header.
-func (p product) send(token, method, path, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	res := httptest.NewRecorder()
-	p.router.ServeHTTP(res, req)
-	return res
-}
-
-// want makes a request to /api/v1, checks the status and decodes the answer into out.
-func (p product) want(status int, token, method, path, body string, out any) {
-	p.t.Helper()
-	res := p.send(token, method, "/api/v1"+path, body)
-	if res.Code != status {
-		p.t.Fatalf("%s %s: status %d, want %d; body %s", method, path, res.Code, status, res.Body.String())
-	}
-	if out != nil {
-		if err := json.Unmarshal(res.Body.Bytes(), out); err != nil {
-			p.t.Fatalf("%s %s: decode %s: %v", method, path, res.Body.String(), err)
-		}
-	}
-}
-
-// signIn creates an account with the role, signs in with the web form and returns the
-// session cookie.
-func (p product) signIn(email, role string) *http.Cookie {
-	p.t.Helper()
-	const password = "correct horse battery"
-	hash, err := auth.HashPassword(password)
-	if err != nil {
-		p.t.Fatalf("hash password: %v", err)
-	}
-	user := model.User{Email: email, Role: role, PasswordHash: hash}
-	if err := repository.NewUserRepository(p.db).Create(context.Background(), &user); err != nil {
-		p.t.Fatalf("create %s: %v", email, err)
-	}
-	res := p.submit(nil, "/login", url.Values{"email": {email}, "password": {password}})
-	cookies := res.Result().Cookies()
-	if res.Code != http.StatusSeeOther || len(cookies) != 1 {
-		p.t.Fatalf("sign in as %s: status %d, cookies %v", email, res.Code, cookies)
-	}
-	return cookies[0]
-}
-
-// open requests a page as a browser does; a nil session is a visitor.
-func (p product) open(session *http.Cookie, path string) *httptest.ResponseRecorder {
-	return p.browse(session, httptest.NewRequest(http.MethodGet, path, nil))
-}
-
-// submit posts a web form.
-func (p product) submit(session *http.Cookie, path string, form url.Values) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	return p.browse(session, req)
-}
-
-func (p product) browse(session *http.Cookie, req *http.Request) *httptest.ResponseRecorder {
-	if session != nil {
-		req.AddCookie(session)
-	}
-	res := httptest.NewRecorder()
-	p.router.ServeHTTP(res, req)
-	return res
-}
-
-// The lowest right that a route needs. A role also has the rights of the roles above it.
+// The lowest role that a route needs. Every role also has the rights of the ones before it.
 const (
 	byAnyone = iota
 	byReader
@@ -126,8 +21,26 @@ const (
 	byAdmin
 )
 
-func TestPostgresAPI_Access(t *testing.T) {
+// Every route of the server is in the table, so a new route fails the test until somebody
+// decides who may use it. The requests look like htmx requests: then a page answers a
+// visitor with 401, as the API does, and not with a redirect to the sign-in form.
+func TestAccessToEveryRoute(t *testing.T) {
 	access := map[string]int{
+		"GET /health":           byAnyone,
+		"GET /swagger":          byAnyone,
+		"GET /swagger/*file":    byAnyone,
+		"GET /static/*filepath": byAnyone,
+
+		"GET /":          byAnyone,
+		"GET /clock":     byAnyone,
+		"GET /books":     byAnyone,
+		"GET /authors":   byAnyone,
+		"GET /login":     byAnyone,
+		"POST /login":    byAnyone,
+		"POST /logout":   byAnyone,
+		"GET /register":  byAnyone,
+		"POST /register": byAnyone,
+
 		"POST /api/v1/auth/register":         byAnyone,
 		"POST /api/v1/auth/login":            byAnyone,
 		"GET /api/v1/books":                  byAnyone,
@@ -148,6 +61,8 @@ func TestPostgresAPI_Access(t *testing.T) {
 	catalogWrites := []string{
 		"POST /api/v1/books", "PUT /api/v1/books/:id", "DELETE /api/v1/books/:id",
 		"POST /api/v1/books/:id/copies", "POST /api/v1/categories", "POST /api/v1/authors",
+		"GET /books/new", "GET /books/:id/edit", "GET /authors/:id/edit",
+		"POST /books", "POST /books/:id", "DELETE /books/:id", "POST /authors/:id",
 	}
 
 	p := newProduct(t)
@@ -165,23 +80,26 @@ func TestPostgresAPI_Access(t *testing.T) {
 		}
 		router := app.NewRouterWithDB(p.db, app.WithAuthForWrites(protected)).(*gin.Engine)
 		p.router = router
-		seen := 0
+		if len(router.Routes()) != len(access) {
+			t.Errorf("the router has %d routes, the table has %d", len(router.Routes()), len(access))
+		}
 		for _, route := range router.Routes() {
-			if !strings.HasPrefix(route.Path, "/api/v1/") {
-				continue
-			}
-			seen++
 			name := route.Method + " " + route.Path
 			lowest, listed := access[name]
 			if !listed {
-				t.Errorf("%s is not in the table: decide who may call it", name)
+				t.Errorf("%s is not in the table: decide who may use it", name)
 				continue
 			}
 			// The id does not exist and the body is empty, so no request changes anything.
 			path := strings.Replace(route.Path, ":id", "999999", 1)
 			var status [byAdmin + 1]int
 			for level, token := range tokens {
-				status[level] = p.send(token, route.Method, path, "").Code
+				req := httptest.NewRequest(route.Method, path, nil)
+				req.Header.Set("HX-Request", "true")
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				status[level] = p.browse(token, req).Code
 			}
 			for level, got := range status {
 				var ok bool
@@ -201,9 +119,6 @@ func TestPostgresAPI_Access(t *testing.T) {
 				}
 			}
 		}
-		if seen != len(access) {
-			t.Errorf("the router has %d API routes, the table has %d", seen, len(access))
-		}
 	}
 }
 
@@ -218,8 +133,8 @@ type loanRow struct {
 	UserEmail   string  `json:"user_email"`
 }
 
-// A librarian uses every write route of the catalog and lends a copy with no other help
-// than the reader's email and the number on the copy.
+// A librarian uses every write route of the catalog, lends a copy by the email of the
+// reader and finds the loan by the number on the copy.
 func TestPostgresAPI_LoanCycle(t *testing.T) {
 	p := newProduct(t)
 	_, staff := p.account("staff@example.com", model.RoleLibrarian)
@@ -282,8 +197,9 @@ func TestPostgresAPI_LoanCycle(t *testing.T) {
 	}
 }
 
-// The role comes from the database, so the same token gains and loses rights at once.
-func TestPostgresAPI_RoleChange(t *testing.T) {
+// The role comes from the database, so the same token gains and loses rights at once: in
+// the API and on the pages.
+func TestRoleIsReadOnEveryRequest(t *testing.T) {
 	p := newProduct(t)
 	adminID, admin := p.account("admin@example.com", model.RoleAdmin)
 	credentials := `{"email":"new@example.com","password":"correct horse battery"}`
@@ -293,11 +209,18 @@ func TestPostgresAPI_RoleChange(t *testing.T) {
 	p.want(200, "", "POST", "/auth/login", credentials, &session)
 	role := func(id int) string { return fmt.Sprintf("/users/%d/role", id) }
 
-	p.want(403, session.Token, "POST", "/categories", `{"name":"First"}`, nil)
-	p.want(200, admin, "PUT", role(user.ID), `{"role":"librarian"}`, nil)
-	p.want(201, session.Token, "POST", "/categories", `{"name":"First"}`, nil)
-	p.want(403, session.Token, "PUT", role(user.ID), `{"role":"admin"}`, nil)
-	p.want(200, admin, "PUT", role(user.ID), `{"role":"reader"}`, nil)
-	p.want(403, session.Token, "POST", "/categories", `{"name":"Second"}`, nil)
+	for _, step := range []struct {
+		role      string
+		api, page int
+	}{{"", 403, 403}, {"librarian", 201, 200}, {"reader", 403, 403}} {
+		if step.role != "" {
+			p.want(200, admin, "PUT", role(user.ID), `{"role":"`+step.role+`"}`, nil)
+		}
+		p.want(step.api, session.Token, "POST", "/categories", `{"name":"New `+step.role+`"}`, nil)
+		if page := p.open(session.Token, "/books/new"); page.Code != step.page {
+			t.Fatalf("the book form for the role %q: status %d, want %d", step.role, page.Code, step.page)
+		}
+		p.want(403, session.Token, "PUT", role(user.ID), `{"role":"admin"}`, nil)
+	}
 	p.want(409, admin, "PUT", role(adminID), `{"role":"reader"}`, nil)
 }

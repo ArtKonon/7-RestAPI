@@ -29,8 +29,7 @@ type Book struct {
 	UpdatedAt     time.Time
 }
 
-// AuthorNames joins the author names with ", ". It is the plain "author" field of the
-// course contract and the author column of the web catalog.
+// AuthorNames joins the author names with ", " for the author column of the web catalog.
 func (b Book) AuthorNames() string {
 	names := make([]string, 0, len(b.Authors))
 	for _, author := range b.Authors {

@@ -19,7 +19,7 @@ import (
 // ListBooksPage handles GET /books?q=&page=. The search matches title, author and category.
 func (h *Handler) ListBooksPage(w http.ResponseWriter, r *http.Request) {
 	list := parseListRequest(r, "/books")
-	books, err := h.repo.List(r.Context(), repository.BookFilter{
+	books, err := h.Books.List(r.Context(), repository.BookFilter{
 		Search: list.query, Offset: list.offset(), Limit: pageSize + 1,
 	})
 	if err != nil {
@@ -55,7 +55,7 @@ func (h *Handler) CreateBook(w http.ResponseWriter, r *http.Request) {
 		h.renderBookForm(w, r, form, "Create book", http.StatusUnprocessableEntity)
 		return
 	}
-	book, err := h.repo.Create(r.Context(), newBookFromForm(form))
+	book, err := h.Books.Create(r.Context(), newBookFromForm(form))
 	if err != nil {
 		h.renderBookFormError(w, r, form, "Create book", err)
 		return
@@ -70,7 +70,7 @@ func (h *Handler) EditBookPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid book id", http.StatusBadRequest)
 		return
 	}
-	book, err := h.repo.GetByID(r.Context(), id)
+	book, err := h.Books.GetByID(r.Context(), id)
 	if errors.Is(err, repository.ErrNotFound) {
 		http.Error(w, "book not found", http.StatusNotFound)
 		return
@@ -94,7 +94,7 @@ func (h *Handler) UpdateBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	book, err := h.repo.GetByID(ctx, id)
+	book, err := h.Books.GetByID(ctx, id)
 	if errors.Is(err, repository.ErrNotFound) {
 		http.Error(w, "book not found", http.StatusNotFound)
 		return
@@ -111,7 +111,7 @@ func (h *Handler) UpdateBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	applyBookForm(&book, form)
-	if _, err := h.repo.Update(ctx, id, book); err != nil {
+	if _, err := h.Books.Update(ctx, id, book); err != nil {
 		h.renderBookFormError(w, r, form, "Edit book", err)
 		return
 	}
@@ -120,7 +120,7 @@ func (h *Handler) UpdateBook(w http.ResponseWriter, r *http.Request) {
 
 // redirectToBook opens the page of the list that shows a saved book.
 func (h *Handler) redirectToBook(w http.ResponseWriter, r *http.Request, id int) {
-	position, err := h.repo.BookPosition(r.Context(), id)
+	position, err := h.Books.Position(r.Context(), id)
 	if err != nil {
 		log.Printf("web: position of book %d: %v", id, err) // the book is saved, so open page 1
 	}
@@ -134,7 +134,7 @@ func (h *Handler) DeleteBook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid book id", http.StatusBadRequest)
 		return
 	}
-	err := h.repo.Delete(r.Context(), id)
+	err := h.Books.Delete(r.Context(), id)
 	if errors.Is(err, repository.ErrNotFound) {
 		http.Error(w, "This book is already deleted. Reload the page.", http.StatusNotFound)
 		return

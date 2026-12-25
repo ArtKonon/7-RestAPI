@@ -2,108 +2,94 @@ package handler
 
 import (
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"libratrack/internal/apierror"
-	"libratrack/internal/model"
-	"libratrack/internal/repository"
 )
 
-// FlatBookHandler serves the course contract of /api/v1/books (docs/assignment.md): author and
-// category are plain strings and the list is filtered with ?category=. app.NewRouter
-// wires it to the in-memory repository.
+// FlatBookHandler serves the course contract of /api/v1/books (docs/assignment.md): author
+// and category are plain strings, and the books are kept in memory. Only app.NewRouter uses
+// it, for the course autotests; the server runs BookHandler on PostgreSQL.
+//
+// Every request holds the lock until its answer is written, so no request reads a book
+// while another one changes it. That is the simplest safe rule, and it is fast enough for
+// the tests.
 type FlatBookHandler struct {
-	books repository.BookRepository
+	mu     sync.RWMutex
+	books  []flatBook // in id order: a new id is always the largest
+	lastID int        // an id is not used again after a delete
 }
 
-// NewFlatBookHandler returns a handler backed by books.
-func NewFlatBookHandler(books repository.BookRepository) *FlatBookHandler {
-	return &FlatBookHandler{books: books}
+// NewFlatBookHandler returns a handler with its own, empty storage.
+func NewFlatBookHandler() *FlatBookHandler {
+	return &FlatBookHandler{}
 }
 
-// flatBookRequest uses pointers to tell a missing or null field from an empty one.
-// A value of the wrong JSON type fails decoding.
-type flatBookRequest struct {
-	Title         *string `json:"title"`
-	ISBN          *string `json:"isbn"`
-	Author        *string `json:"author"`
-	Category      *string `json:"category"`
+// flatFields is what a client sends. A missing or null text stays empty, so it is rejected
+// like a blank one. The year and the description are optional: nil is null in the answer.
+type flatFields struct {
+	Title         string  `json:"title"`
+	ISBN          string  `json:"isbn"`
+	Author        string  `json:"author"`
+	Category      string  `json:"category"`
 	PublishedYear *int    `json:"published_year"`
 	Description   *string `json:"description"`
 }
 
-// flatBookResponse always contains the optional fields, as null when they are not set.
-type flatBookResponse struct {
-	ID            int       `json:"id"`
-	Title         string    `json:"title"`
-	ISBN          string    `json:"isbn"`
-	Author        string    `json:"author"`
-	Category      string    `json:"category"`
-	PublishedYear *int      `json:"published_year"`
-	Description   *string   `json:"description"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+type flatBook struct {
+	ID int `json:"id"`
+	flatFields
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
-func newFlatBookResponse(book model.Book) flatBookResponse {
-	return flatBookResponse{
-		ID:            book.ID,
-		Title:         book.Title,
-		ISBN:          book.ISBN,
-		Author:        book.AuthorNames(),
-		Category:      book.Category.Name,
-		PublishedYear: book.PublishedYear,
-		Description:   book.Description,
-		CreatedAt:     book.CreatedAt.UTC(),
-		UpdatedAt:     book.UpdatedAt.UTC(),
-	}
-}
-
-// bind decodes and validates the body. Required strings are stored as sent; they only
-// must not be blank. On failure it writes a 422 and returns false.
-func (h *FlatBookHandler) bind(c *gin.Context) (model.Book, bool) {
-	var req flatBookRequest
-	if err := decodeJSON(c, &req); err != nil {
+// readFlatFields decodes and checks the body. The texts are stored as sent; only a blank
+// one is rejected. On failure it writes a 422 and returns false.
+func readFlatFields(c *gin.Context) (flatFields, bool) {
+	var fields flatFields
+	if err := decodeJSON(c, &fields); err != nil {
 		validationError(c, "request body must be a JSON object with fields of the right types")
-		return model.Book{}, false
+		return flatFields{}, false
 	}
-	required := []struct {
-		name  string
-		value *string
-	}{
-		{"title", req.Title}, {"isbn", req.ISBN}, {"author", req.Author}, {"category", req.Category},
-	}
-	for _, field := range required {
-		if field.value == nil || strings.TrimSpace(*field.value) == "" {
-			validationError(c, field.name+" is required and must be a non-empty string")
-			return model.Book{}, false
+	for _, required := range []struct{ name, value string }{
+		{"title", fields.Title}, {"isbn", fields.ISBN}, {"author", fields.Author}, {"category", fields.Category},
+	} {
+		if strings.TrimSpace(required.value) == "" {
+			validationError(c, required.name+" is required and must be a non-empty string")
+			return flatFields{}, false
 		}
 	}
-	return model.Book{
-		Title:         *req.Title,
-		ISBN:          *req.ISBN,
-		Authors:       []model.Author{{FullName: *req.Author}},
-		Category:      model.Category{Name: *req.Category},
-		PublishedYear: req.PublishedYear,
-		Description:   req.Description,
-	}, true
+	return fields, true
+}
+
+// find returns the index of a book. When there is none, it writes a 404 and returns false.
+// The caller holds the lock.
+func (h *FlatBookHandler) find(c *gin.Context, id int) (int, bool) {
+	i := slices.IndexFunc(h.books, func(book flatBook) bool { return book.ID == id })
+	if i < 0 {
+		apierror.Write(c, http.StatusNotFound, apierror.CodeNotFound, "Book not found")
+	}
+	return i, i >= 0
 }
 
 // Create handles POST /api/v1/books.
 func (h *FlatBookHandler) Create(c *gin.Context) {
-	book, ok := h.bind(c)
+	fields, ok := readFlatFields(c)
 	if !ok {
 		return
 	}
-	created, err := h.books.Create(c.Request.Context(), book)
-	if err != nil {
-		writeRepoError(c, err, errorMessages{})
-		return
-	}
-	c.JSON(http.StatusCreated, newFlatBookResponse(created))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lastID++
+	now := time.Now().UTC()
+	book := flatBook{ID: h.lastID, flatFields: fields, CreatedAt: now, UpdatedAt: now}
+	h.books = append(h.books, book)
+	c.JSON(http.StatusCreated, book)
 }
 
 // Get handles GET /api/v1/books/{id}.
@@ -113,68 +99,57 @@ func (h *FlatBookHandler) Get(c *gin.Context) {
 		invalidIDError(c)
 		return
 	}
-	book, err := h.books.GetByID(c.Request.Context(), id)
-	if err != nil {
-		writeRepoError(c, err, errorMessages{NotFound: "Book not found"})
-		return
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if i, ok := h.find(c, id); ok {
+		c.JSON(http.StatusOK, h.books[i])
 	}
-	c.JSON(http.StatusOK, newFlatBookResponse(book))
 }
 
 // List handles GET /api/v1/books?page=&limit=&category=. An empty category means no filter.
 func (h *FlatBookHandler) List(c *gin.Context) {
 	window, ok := parsePagination(c)
 	if !ok {
-		apierror.Write(c, http.StatusBadRequest, apierror.CodeInvalidPagination, "page and limit must be integers >= 1")
+		invalidPaginationError(c)
 		return
 	}
-	out := make([]flatBookResponse, 0)
+	category := c.Query("category")
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	matches := make([]flatBook, 0)
+	for _, book := range h.books {
+		if category == "" || book.Category == category {
+			matches = append(matches, book)
+		}
+	}
+	from := min(window.Offset, len(matches))
 	if window.Empty {
-		c.JSON(http.StatusOK, out)
-		return
+		from = len(matches)
 	}
-	books, err := h.books.List(c.Request.Context(), repository.BookFilter{
-		Category: c.Query("category"),
-		Offset:   window.Offset,
-		Limit:    window.Limit,
-	})
-	if err != nil {
-		writeRepoError(c, err, errorMessages{})
-		return
-	}
-	for _, book := range books {
-		out = append(out, newFlatBookResponse(book))
-	}
-	c.JSON(http.StatusOK, out)
+	to := min(from+window.Limit, len(matches))
+	c.JSON(http.StatusOK, matches[from:to])
 }
 
 // Update handles PUT /api/v1/books/{id}: a full replacement where omitted optional
 // fields become null. Checks run in the order of the contract: id (400), body (422),
-// existence (404). Status and price, which only the web catalog edits, are kept.
+// existence (404).
 func (h *FlatBookHandler) Update(c *gin.Context) {
 	id, ok := parseID(c.Param("id"))
 	if !ok {
 		invalidIDError(c)
 		return
 	}
-	book, ok := h.bind(c)
+	fields, ok := readFlatFields(c)
 	if !ok {
 		return
 	}
-	ctx := c.Request.Context()
-	existing, err := h.books.GetByID(ctx, id)
-	if err != nil {
-		writeRepoError(c, err, errorMessages{NotFound: "Book not found"})
-		return
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if i, ok := h.find(c, id); ok {
+		h.books[i].flatFields = fields
+		h.books[i].UpdatedAt = time.Now().UTC()
+		c.JSON(http.StatusOK, h.books[i])
 	}
-	book.Status, book.Price = existing.Status, existing.Price
-
-	updated, err := h.books.Update(ctx, id, book)
-	if err != nil {
-		writeRepoError(c, err, errorMessages{NotFound: "Book not found"})
-		return
-	}
-	c.JSON(http.StatusOK, newFlatBookResponse(updated))
 }
 
 // Delete handles DELETE /api/v1/books/{id}.
@@ -184,9 +159,10 @@ func (h *FlatBookHandler) Delete(c *gin.Context) {
 		invalidIDError(c)
 		return
 	}
-	if err := h.books.Delete(c.Request.Context(), id); err != nil {
-		writeRepoError(c, err, errorMessages{NotFound: "Book not found"})
-		return
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if i, ok := h.find(c, id); ok {
+		h.books = slices.Delete(h.books, i, i+1)
+		c.Status(http.StatusNoContent)
 	}
-	c.Status(http.StatusNoContent)
 }

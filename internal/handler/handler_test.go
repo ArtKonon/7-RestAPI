@@ -43,21 +43,20 @@ func errorCode(t *testing.T, res *httptest.ResponseRecorder) string {
 	return body.Error.Code
 }
 
-func flatRouter() (*gin.Engine, *repository.InMemoryBookRepository) {
+func flatRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
-	repo := repository.NewInMemoryBookRepository()
-	h := NewFlatBookHandler(repo)
+	h := NewFlatBookHandler()
 	router := gin.New()
 	router.POST("/books", h.Create)
 	router.GET("/books", h.List)
 	router.GET("/books/:id", h.Get)
 	router.PUT("/books/:id", h.Update)
 	router.DELETE("/books/:id", h.Delete)
-	return router, repo
+	return router
 }
 
 func TestFlatBooks_HugePageIsEmptyNotAPanic(t *testing.T) {
-	router, _ := flatRouter()
+	router := flatRouter()
 	serve(t, router, http.MethodPost, "/books", `{"title":"t","isbn":"i","author":"a","category":"c"}`)
 
 	for _, query := range []string{"?page=9223372036854775807", "?page=9223372036854775807&limit=100", "?page=99999999999999999999"} {
@@ -69,7 +68,7 @@ func TestFlatBooks_HugePageIsEmptyNotAPanic(t *testing.T) {
 }
 
 func TestFlatBooks_FilterIsExactAndCaseSensitive(t *testing.T) {
-	router, _ := flatRouter()
+	router := flatRouter()
 	for _, category := range []string{"programming", "Programming", "programming "} {
 		serve(t, router, http.MethodPost, "/books", `{"title":"t","isbn":"i","author":"a","category":"`+category+`"}`)
 	}
@@ -85,7 +84,7 @@ func TestFlatBooks_FilterIsExactAndCaseSensitive(t *testing.T) {
 }
 
 func TestFlatBooks_RejectsInvalidBodies(t *testing.T) {
-	router, _ := flatRouter()
+	router := flatRouter()
 	valid := `{"title":"t","isbn":"i","author":"a","category":"c"}`
 	bodies := map[string]string{
 		"trailing data":          valid + ` {"x":1}`,
@@ -112,27 +111,7 @@ func TestFlatBooks_RejectsInvalidBodies(t *testing.T) {
 	}
 }
 
-func TestFlatBooks_UpdateKeepsStatusAndPriceFromTheWebCatalog(t *testing.T) {
-	router, repo := flatRouter()
-	price := 9.99
-	if _, err := repo.Create(context.Background(), model.Book{
-		Title: "t", ISBN: "i", Status: model.BookStatusArchived, Price: &price,
-		Category: model.Category{Name: "c"}, Authors: []model.Author{{FullName: "a"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	res := serve(t, router, http.MethodPut, "/books/1", `{"title":"new","isbn":"i","author":"a","category":"c"}`)
-	if res.Code != http.StatusOK {
-		t.Fatalf("PUT: expected 200, got %d %s", res.Code, res.Body.String())
-	}
-	got, _ := repo.GetByID(context.Background(), 1)
-	if got.Title != "new" || got.Status != model.BookStatusArchived || got.Price == nil || *got.Price != price {
-		t.Fatalf("status and price must survive a PUT, got %#v", got)
-	}
-}
-
-// stubBooks returns err from every write and nothing from reads.
+// stubBooks returns err from every write. It has no reads.
 type stubBooks struct {
 	repository.BookRepository
 	err error

@@ -1,6 +1,4 @@
-// Package web renders the HTML catalog with templ and htmx. The handlers work with any
-// repository.BookRepository, so the same pages run on the in-memory store and on
-// PostgreSQL.
+// Package web renders the HTML catalog with templ and htmx.
 package web
 
 import (
@@ -16,52 +14,18 @@ import (
 	pages "libratrack/web/templates/pages"
 )
 
-// Handler serves the HTML pages.
+// Handler serves the HTML pages. app.NewRouterWithDB fills every field.
 type Handler struct {
-	repo repository.BookRepository
-	// accounts enables sign-in; nil means the catalog has no user accounts.
-	accounts Accounts
-	// editorsOnly lets only librarians and admins change the catalog.
-	editorsOnly bool
-	// limiter throttles failed sign-ins; nil turns throttling off.
-	limiter *ratelimit.LoginLimiter
-	// registrations limits new accounts per client; nil turns the limit off.
-	registrations *ratelimit.RegistrationLimiter
-}
-
-// Option configures a Handler.
-type Option func(*Handler)
-
-// WithAccounts enables sign-in against accounts.
-func WithAccounts(accounts Accounts) Option {
-	return func(h *Handler) { h.accounts = accounts }
-}
-
-// WithEditorsOnly lets only signed-in librarians and admins change the catalog.
-// Without it every visitor may change it.
-func WithEditorsOnly(enabled bool) Option {
-	return func(h *Handler) { h.editorsOnly = enabled }
-}
-
-// WithLoginLimiter throttles failed sign-ins. Share one limiter with the API login, so
-// both entry points count the same failures.
-func WithLoginLimiter(limiter *ratelimit.LoginLimiter) Option {
-	return func(h *Handler) { h.limiter = limiter }
-}
-
-// WithRegistrationLimiter limits registrations per client. Share one limiter with the
-// API registration, so both entry points count the same attempts.
-func WithRegistrationLimiter(limiter *ratelimit.RegistrationLimiter) Option {
-	return func(h *Handler) { h.registrations = limiter }
-}
-
-// NewHandler returns a Handler that reads and writes books through repo.
-func NewHandler(repo repository.BookRepository, opts ...Option) *Handler {
-	h := &Handler{repo: repo}
-	for _, opt := range opts {
-		opt(h)
-	}
-	return h
+	Books   repository.BookRepository
+	Authors repository.AuthorRepository
+	Users   repository.UserRepository
+	// EditorsOnly lets only librarians and admins change the catalog. Without it every
+	// visitor may change it.
+	EditorsOnly bool
+	// Logins and Registrations are the limiters of the JSON API, so both entry points
+	// count the same attempts.
+	Logins        *ratelimit.LoginLimiter
+	Registrations *ratelimit.RegistrationLimiter
 }
 
 // StartPage handles GET /.

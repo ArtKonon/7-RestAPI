@@ -1,3 +1,4 @@
+// Package repository stores the library in PostgreSQL: one store for each kind of record.
 package repository
 
 import (

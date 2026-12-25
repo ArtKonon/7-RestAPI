@@ -1,33 +1,18 @@
 package app_test
 
 import (
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
 
-	"gorm.io/gorm"
-
-	"libratrack/internal/app"
 	"libratrack/internal/middleware"
 )
 
-// NewRouterWithDB registers every route once; gin panics on a duplicate route.
-// It only stores the *gorm.DB, so a zero value is enough here.
-func TestNewRouterWithDB_RegistersRoutesOnce(t *testing.T) {
-	defer func() {
-		if rec := recover(); rec != nil {
-			t.Fatalf("NewRouterWithDB panicked while registering routes: %v", rec)
-		}
-	}()
-
-	_ = app.NewRouterWithDB(&gorm.DB{})
-	_ = app.NewRouterWithDB(&gorm.DB{}, app.WithAuthForWrites(true))
-}
-
 func TestRouterBasics(t *testing.T) {
-	router := app.NewRouter()
+	p := newProductWithoutDB(t)
 	tests := []struct {
 		name        string
 		method      string
@@ -44,14 +29,14 @@ func TestRouterBasics(t *testing.T) {
 		{name: "openapi spec", method: http.MethodGet, path: "/swagger/openapi.yaml", status: http.StatusOK, contentType: "application/yaml", contains: "openapi: 3"},
 		{name: "unknown swagger file", method: http.MethodGet, path: "/swagger/missing.js", status: http.StatusNotFound, contentType: "application/json"},
 		{name: "swagger init script", method: http.MethodGet, path: "/swagger/init.js", status: http.StatusOK, contentType: "text/javascript", contains: "SwaggerUIBundle"},
+		{name: "start page with a live clock", method: http.MethodGet, path: "/", status: http.StatusOK, contentType: "text/html", contains: `hx-get="/clock" hx-trigger="every 2s"`},
 		{name: "bundled htmx", method: http.MethodGet, path: "/static/js/htmx.min.js", status: http.StatusOK, contentType: "javascript"},
 		{name: "form helpers", method: http.MethodGet, path: "/static/js/forms.js", status: http.StatusOK, contentType: "javascript"},
 		{name: "stylesheet", method: http.MethodGet, path: "/static/css/styles.css", status: http.StatusOK, contentType: "text/css"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := httptest.NewRecorder()
-			router.ServeHTTP(res, httptest.NewRequest(tt.method, tt.path, nil))
+			res := p.browse("", httptest.NewRequest(tt.method, tt.path, nil))
 
 			if res.Code != tt.status {
 				t.Fatalf("status = %d, want %d", res.Code, tt.status)
@@ -69,19 +54,28 @@ func TestRouterBasics(t *testing.T) {
 // Swagger UI can keep the token in localStorage. On a shared computer the next person
 // would find it there.
 func TestSwaggerDoesNotKeepTheToken(t *testing.T) {
-	res := httptest.NewRecorder()
-	app.NewRouter().ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/swagger/init.js", nil))
-	if strings.Contains(res.Body.String(), "persistAuthorization") {
-		t.Fatalf("Swagger UI must forget the token when the page is closed: %s", res.Body.String())
+	script := newProductWithoutDB(t).open("", "/swagger/init.js").Body.String()
+	if strings.Contains(script, "persistAuthorization") {
+		t.Fatalf("Swagger UI must forget the token when the page is closed: %s", script)
 	}
 }
 
+// htmx can keep copies of visited pages in localStorage. They hold the email of the user
+// and would stay there after signing out, for the next person at a shared computer.
+func TestPagesLeaveNoCopiesInTheBrowser(t *testing.T) {
+	page := html.UnescapeString(newProductWithoutDB(t).open("", "/").Body.String())
+	if !strings.Contains(page, `<meta name="htmx-config"`) || !strings.Contains(page, `"historyCacheSize":0`) {
+		t.Fatalf("the htmx configuration must turn off the history cache: %.600s", page)
+	}
+}
+
+// A request that passes the check of the origin comes from a visitor here, so the answer
+// is the sign-in page or, in the JSON API, 401.
 func TestWebFormsRejectCrossSiteRequests(t *testing.T) {
+	p := newProductWithoutDB(t)
 	tests := []struct {
 		name    string
 		path    string
-		body    string
-		ctype   string
 		headers map[string]string
 		want    int
 	}{
@@ -91,38 +85,30 @@ func TestWebFormsRejectCrossSiteRequests(t *testing.T) {
 		{name: "cross-site registration", path: "/register", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusForbidden},
 		{name: "same-origin form post", path: "/books", headers: map[string]string{"Sec-Fetch-Site": "same-origin"}, want: http.StatusSeeOther},
 		{name: "client without browser headers", path: "/books", want: http.StatusSeeOther},
-		{
-			name: "the JSON API is not affected", path: "/api/v1/books", ctype: "application/json",
-			body:    `{"title":"Go","isbn":"1","author":"Alan Donovan","category":"Programming"}`,
-			headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusCreated,
-		},
+		{name: "the JSON API is not affected", path: "/api/v1/books", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusUnauthorized},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			body, ctype := tt.body, tt.ctype
-			if body == "" {
-				body, ctype = "title=Go&isbn=1&author=Alan+Donovan&category=Programming", "application/x-www-form-urlencoded"
-			}
-			req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(body))
-			req.Header.Set("Content-Type", ctype)
+			req := httptest.NewRequest(http.MethodPost, tt.path, nil)
 			for key, value := range tt.headers {
 				req.Header.Set(key, value)
 			}
-			res := httptest.NewRecorder()
-
-			app.NewRouter().ServeHTTP(res, req)
-
+			res := p.browse("", req)
 			if res.Code != tt.want {
 				t.Fatalf("status = %d, want %d; body: %s", res.Code, tt.want, res.Body.String())
+			}
+			// A handler that runs after the refusal would add its own answer.
+			if tt.want == http.StatusForbidden && res.Body.String() != "cross-origin request rejected" {
+				t.Fatalf("the refused request went on: %s", res.Body.String())
 			}
 		})
 	}
 }
 
-// With protection on, an anonymous visitor is sent to the sign-in page before any
-// database access, so a zero *gorm.DB is enough.
+// A visitor is sent to the sign-in page before any database access: a browser follows
+// Location, htmx follows HX-Redirect. Only a page is worth coming back to.
 func TestProtectedWebRoutesSendAnonymousVisitorsToSignIn(t *testing.T) {
-	router := app.NewRouterWithDB(&gorm.DB{}, app.WithAuthForWrites(true))
+	p := newProductWithoutDB(t)
 	tests := []struct {
 		method   string
 		path     string
@@ -132,44 +118,40 @@ func TestProtectedWebRoutesSendAnonymousVisitorsToSignIn(t *testing.T) {
 		{method: http.MethodGet, path: "/books/7/edit", location: "/login?next=%2Fbooks%2F7%2Fedit"},
 		{method: http.MethodPost, path: "/books", location: "/login"},
 		{method: http.MethodPost, path: "/authors/7", location: "/login"},
+		{method: http.MethodDelete, path: "/books/7", location: "/login"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
-			res := httptest.NewRecorder()
-			router.ServeHTTP(res, httptest.NewRequest(tt.method, tt.path, nil))
-
-			if res.Code != http.StatusSeeOther || res.Header().Get("Location") != tt.location {
-				t.Fatalf("got %d to %q, want 303 to %q", res.Code, res.Header().Get("Location"), tt.location)
+			req := httptest.NewRequest(tt.method, tt.path, nil)
+			if res := p.browse("", req); res.Code != http.StatusSeeOther || res.Header().Get("Location") != tt.location {
+				t.Errorf("got %d to %q, want 303 to %q", res.Code, res.Header().Get("Location"), tt.location)
+			}
+			req.Header.Set("HX-Request", "true")
+			if res := p.browse("", req); res.Code != http.StatusUnauthorized || res.Header().Get("HX-Redirect") != tt.location {
+				t.Errorf("htmx got %d to %q, want 401 to %q", res.Code, res.Header().Get("HX-Redirect"), tt.location)
 			}
 		})
-	}
-
-	res := httptest.NewRecorder()
-	router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/login?next=/books/new", nil))
-	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `name="next" value="/books/new"`) {
-		t.Fatalf("sign-in page: status %d, body %s", res.Code, res.Body.String())
 	}
 }
 
 // Every response carries the browser protections; Swagger UI gets its own policy,
 // which still forbids framing.
 func TestSecurityHeaders(t *testing.T) {
-	router := app.NewRouter()
+	p := newProductWithoutDB(t)
 	tests := []struct {
 		name   string
 		path   string
 		policy string
 	}{
-		{name: "HTML page", path: "/books", policy: middleware.ContentSecurityPolicy},
-		{name: "JSON API", path: "/api/v1/books", policy: middleware.ContentSecurityPolicy},
+		{name: "HTML page", path: "/", policy: middleware.ContentSecurityPolicy},
+		{name: "JSON", path: "/health", policy: middleware.ContentSecurityPolicy},
 		{name: "JSON error", path: "/api/v1/nope", policy: middleware.ContentSecurityPolicy},
 		{name: "static file", path: "/static/css/styles.css", policy: middleware.ContentSecurityPolicy},
 		{name: "Swagger UI", path: "/swagger/index.html", policy: middleware.SwaggerContentSecurityPolicy},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := httptest.NewRecorder()
-			router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			res := p.open("", tt.path)
 
 			want := map[string]string{
 				"Content-Security-Policy": tt.policy,
@@ -193,26 +175,19 @@ func TestSecurityHeaders(t *testing.T) {
 // attributes. A page that uses them would break without an error on the server, so
 // every page is checked here.
 func TestPagesHaveNoInlineScriptsOrStyles(t *testing.T) {
-	router := app.NewRouter()
-	create := httptest.NewRequest(http.MethodPost, "/api/v1/books",
-		strings.NewReader(`{"title":"Go","isbn":"1","author":"Alan Donovan","category":"Programming"}`))
-	create.Header.Set("Content-Type", "application/json")
-	created := httptest.NewRecorder()
-	router.ServeHTTP(created, create)
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create a book for the pages: status %d", created.Code)
-	}
-
+	p, librarian := newLibrary(t, 1)
 	scriptTag := regexp.MustCompile(`<script[^>]*>`)
 	inlineAttr := regexp.MustCompile(`\s(on[a-z]+|style)\s*=`)
-	for _, path := range []string{"/", "/books", "/books/new", "/books/1/edit", "/authors", "/authors/1/edit", "/login", "/register"} {
+	for path, token := range map[string]string{
+		"/": "", "/books": librarian, "/books/new": librarian, "/books/1/edit": librarian,
+		"/authors": librarian, "/authors/1/edit": librarian, "/login": "", "/register": "",
+	} {
 		t.Run(path, func(t *testing.T) {
-			res := httptest.NewRecorder()
-			router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
-			if res.Code != http.StatusOK {
-				t.Fatalf("status = %d, want 200", res.Code)
-			}
+			res := p.open(token, path)
 			body := res.Body.String()
+			if res.Code != http.StatusOK || !strings.Contains(body, `src="/static/js/htmx.min.js"`) {
+				t.Fatalf("status = %d, want 200 and a page with htmx", res.Code)
+			}
 			for _, tag := range scriptTag.FindAllString(body, -1) {
 				if !strings.Contains(tag, " src=") {
 					t.Fatalf("inline script: %s", tag)
