@@ -1,14 +1,17 @@
-// Package apierror writes the JSON error envelope shared by handlers and middleware:
+// Package apierror turns an error into the answer for the client. The API sends it as JSON:
 //
-//	{"error": {"code": "not_found", "message": "Book not found"}}
+//	{"error": {"code": "not_found", "message": "book not found"}}
 package apierror
 
 import (
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 
+	"libratrack/internal/auth"
 	"libratrack/internal/repository"
 )
 
@@ -44,26 +47,36 @@ func Write(c *gin.Context, status int, code, message string) {
 	c.AbortWithStatusJSON(status, Body{Error: Detail{Code: code, Message: message}})
 }
 
-// Status returns the status and the code of the answer to an error of the store. An error
-// that no client can cause gives 500; its text is not for the client.
-func Status(err error) (status int, code string) {
-	switch {
-	case errors.Is(err, repository.ErrNotFound):
-		return http.StatusNotFound, CodeNotFound
-	case errors.Is(err, repository.ErrConflict):
-		return http.StatusConflict, CodeConflict
-	case errors.Is(err, repository.ErrInvalidReference):
-		return http.StatusUnprocessableEntity, CodeInvalidReference
-	case errors.Is(err, repository.ErrInvalidValue):
-		return http.StatusUnprocessableEntity, CodeValidation
-	}
-	return http.StatusInternalServerError, CodeInternal
+// Fail aborts the request and sends the answer to err.
+func Fail(c *gin.Context, err error) {
+	status, code, text := Explain(c, err)
+	Write(c, status, code, text)
 }
 
-// Internal records err for the request log and sends a generic 500 without internal details.
-func Internal(c *gin.Context, err error) {
-	if err != nil {
-		_ = c.Error(err)
+// Explain returns the answer to err. The API and the web pages use it, so the same mistake
+// gives the same status and the same text. An error that no client can cause is a failure
+// of the server: only the request log gets its text.
+func Explain(c *gin.Context, err error) (status int, code, text string) {
+	text = err.Error()
+	var limit auth.LimitError
+	switch {
+	case errors.Is(err, auth.ErrInvalidCredentials), errors.Is(err, auth.ErrUnauthorized):
+		return http.StatusUnauthorized, CodeUnauthorized, text
+	case errors.As(err, &limit):
+		c.Header("Retry-After", strconv.Itoa(int(math.Ceil(limit.Wait.Seconds()))))
+		return http.StatusTooManyRequests, CodeTooManyRequests, text
+	case errors.Is(err, repository.ErrNotFound):
+		return http.StatusNotFound, CodeNotFound, text
+	case errors.Is(err, repository.ErrEmailTaken): // one of the conflicts, with its own code
+		return http.StatusConflict, CodeDuplicateEmail, text
+	case errors.Is(err, repository.ErrConflict):
+		return http.StatusConflict, CodeConflict, text
+	case errors.Is(err, repository.ErrInvalidReference):
+		return http.StatusUnprocessableEntity, CodeInvalidReference, text
+	case errors.Is(err, repository.ErrInvalidValue), errors.Is(err, auth.ErrInvalidEmail),
+		errors.Is(err, auth.ErrShortPassword), errors.Is(err, auth.ErrLongPassword):
+		return http.StatusUnprocessableEntity, CodeValidation, text
 	}
-	Write(c, http.StatusInternalServerError, CodeInternal, "internal server error")
+	_ = c.Error(err)
+	return http.StatusInternalServerError, CodeInternal, "internal server error"
 }

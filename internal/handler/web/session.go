@@ -1,21 +1,18 @@
 package web
 
 import (
-	"context"
+	"cmp"
 	"errors"
-	"log"
-	"math"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"libratrack/internal/auth"
 	"libratrack/internal/model"
-	"libratrack/internal/repository"
-	pages "libratrack/web/templates/pages"
-	"libratrack/web/templates/partials"
+	"libratrack/web/templates"
 )
 
 const (
@@ -25,156 +22,118 @@ const (
 	sessionTTL = 12 * time.Hour
 	// defaultNext is opened after sign-in and sign-out.
 	defaultNext = "/books"
+	// viewerKey is the key of the templates.Viewer in the gin context.
+	viewerKey = "viewer"
 )
 
-type (
-	viewerKey   struct{}
-	clientIPKey struct{}
-)
-
-// WithClientIP stores the client address in ctx. The router sets it, because only the
-// router knows which proxies are trusted to report the real address.
-func WithClientIP(ctx context.Context, ip string) context.Context {
-	return context.WithValue(ctx, clientIPKey{}, ip)
+// Session is middleware that finds out who sends the request. The session cookie holds the
+// same kind of token as the API uses. Without a valid one the user is a visitor.
+func (h *Handler) Session(c *gin.Context) {
+	token, err := c.Cookie(sessionCookieName)
+	if err != nil {
+		return
+	}
+	user, err := h.Auth.UserByToken(c.Request.Context(), token)
+	if errors.Is(err, auth.ErrUnauthorized) {
+		return
+	}
+	if err != nil {
+		c.Abort()
+		sendError(c, err)
+		return
+	}
+	c.Set(viewerKey, templates.Viewer{Email: user.Email, Role: user.Role})
 }
 
-// clientIP returns the address stored by WithClientIP.
-func clientIP(r *http.Request) string {
-	ip, _ := r.Context().Value(clientIPKey{}).(string)
-	return ip
+// viewer returns who sends the request. A visitor without a session is an empty Viewer.
+func viewer(c *gin.Context) templates.Viewer {
+	value, _ := c.Get(viewerKey)
+	viewer, _ := value.(templates.Viewer)
+	return viewer
 }
 
-// viewer returns who sends the request. The session cookie holds a signed token with
-// the user id; the role is read from the database on every request, so a changed or
-// removed account takes effect at once.
-func (h *Handler) viewer(r *http.Request) partials.Viewer {
-	if v, ok := r.Context().Value(viewerKey{}).(partials.Viewer); ok {
-		return v
+// RequireEditor is middleware that lets only librarians and admins through. A visitor
+// without a session is sent to the sign-in page; a signed-in reader gets 403.
+func RequireEditor(c *gin.Context) {
+	viewer := viewer(c)
+	if viewer.CanEdit() {
+		return
 	}
-	cookie, err := r.Cookie(sessionCookieName)
-	if err != nil {
-		return partials.Viewer{}
+	c.Abort()
+	if viewer.SignedIn() {
+		c.String(http.StatusForbidden, "Your account cannot change the catalog. Ask an administrator for the librarian role.")
+		return
 	}
-	claims, err := auth.ParseToken(cookie.Value)
-	if err != nil {
-		return partials.Viewer{}
-	}
-	user, err := h.Store.User(r.Context(), claims.UserID)
-	if err != nil {
-		if !errors.Is(err, repository.ErrNotFound) {
-			log.Printf("web: load session user: %v", err)
-		}
-		return partials.Viewer{}
-	}
-	return partials.Viewer{Email: user.Email, Role: user.Role}
-}
 
-// RequireEditor lets the request through only when the viewer may change the catalog.
-// A visitor without a session is sent to the sign-in page; a signed-in reader gets 403.
-func (h *Handler) RequireEditor(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		viewer := h.viewer(r)
-		if viewer.CanEdit() {
-			next(w, r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)))
-			return
-		}
-		if viewer.SignedIn() {
-			http.Error(w, "Your account cannot change the catalog. Ask an administrator for the librarian role.", http.StatusForbidden)
-			return
-		}
-
-		target := "/login"
-		if r.Method == http.MethodGet {
-			target += "?next=" + url.QueryEscape(r.URL.RequestURI())
-		}
-		if isHTMX(r) {
-			// htmx follows HX-Redirect with a full page load.
-			w.Header().Set("HX-Redirect", target)
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		http.Redirect(w, r, target, http.StatusSeeOther)
+	target := "/login"
+	if c.Request.Method == http.MethodGet {
+		target += "?next=" + url.QueryEscape(c.Request.URL.RequestURI())
 	}
+	if c.GetHeader("HX-Request") == "true" {
+		// htmx follows HX-Redirect with a full page load.
+		c.Header("HX-Redirect", target)
+		c.Status(http.StatusUnauthorized)
+		return
+	}
+	c.Redirect(http.StatusSeeOther, target)
 }
 
 // LoginPage handles GET /login?next=.
-func (h *Handler) LoginPage(w http.ResponseWriter, r *http.Request) {
-	h.renderLogin(w, r, pages.LoginForm{Next: safeNext(r.URL.Query().Get("next"))}, http.StatusOK)
+func (h *Handler) LoginPage(c *gin.Context) {
+	form := templates.AccountForm{Next: safeNext(c.Query("next"))}
+	render(c, http.StatusOK, templates.LoginPage(form, "", viewer(c)))
 }
 
-// Login handles POST /login. Unknown emails and wrong passwords get the same answer
-// in the same time, so the form does not reveal which emails have accounts. Too many
-// failures from one client get 429 with Retry-After.
-func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
-	if !parseForm(w, r) {
-		return
-	}
-	form := pages.LoginForm{
-		Email: strings.TrimSpace(r.FormValue("email")),
-		Next:  safeNext(r.FormValue("next")),
-	}
-
-	ip := clientIP(r)
-	if ok, wait := h.Logins.Allow(ip, form.Email); !ok {
-		minutes := int(math.Ceil(wait.Minutes()))
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		form.Error = "Too many sign-in attempts from your network. Try again in " + strconv.Itoa(minutes) + " min."
-		h.renderLogin(w, r, form, http.StatusTooManyRequests)
-		return
-	}
-
-	user, err := auth.Authenticate(r.Context(), h.Store, form.Email, r.FormValue("password"))
-	if errors.Is(err, auth.ErrInvalidCredentials) {
-		h.Logins.Failed(ip, form.Email)
-		form.Error = "Invalid email or password."
-		h.renderLogin(w, r, form, http.StatusUnauthorized)
-		return
-	}
+// Login handles POST /login. A refused form is shown again with the reason and without the
+// password.
+func (h *Handler) Login(c *gin.Context) {
+	form := readAccountForm(c)
+	user, err := h.Auth.SignIn(c.Request.Context(), c.ClientIP(), form.Email, c.PostForm("password"))
 	if err != nil {
-		h.Logins.Canceled(ip, form.Email)
-		sendError(w, err)
+		problem, status := explain(c, err)
+		render(c, status, templates.LoginPage(form, problem, viewer(c)))
 		return
 	}
-	h.Logins.Succeeded(ip, form.Email)
-	h.startSession(w, r, user, form.Next)
-}
-
-// startSession signs user in and opens next, or defaultNext when next is empty.
-func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, user model.User, next string) {
-	token, err := auth.GenerateToken(user.ID, user.Role, sessionTTL)
-	if err != nil {
-		sendError(w, err)
-		return
-	}
-	setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
-	if next == "" {
-		next = defaultNext
-	}
-	http.Redirect(w, r, next, http.StatusSeeOther)
+	h.startSession(c, user, form.Next)
 }
 
 // Logout handles POST /logout. It is a POST, so another site cannot sign a user out
 // with a link or an image.
-func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
-	setSessionCookie(w, r, "", -1)
-	http.Redirect(w, r, defaultNext, http.StatusSeeOther)
+func (h *Handler) Logout(c *gin.Context) {
+	setSessionCookie(c, "", -1)
+	c.Redirect(http.StatusSeeOther, defaultNext)
 }
 
-func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, form pages.LoginForm, status int) {
-	viewer := h.viewer(r)
-	h.renderPage(w, r, pages.LoginPage(form, viewer), pages.LoginContent(form, viewer), status)
+// readAccountForm reads what the sign-in and the registration form have in common. The
+// passwords are not in it, because a refused form is shown again.
+func readAccountForm(c *gin.Context) templates.AccountForm {
+	return templates.AccountForm{
+		Email: strings.TrimSpace(c.PostForm("email")),
+		Next:  safeNext(c.PostForm("next")),
+	}
+}
+
+// startSession signs user in and opens next, or defaultNext when next is empty.
+func (h *Handler) startSession(c *gin.Context, user model.User, next string) {
+	token, err := h.Auth.Token(user, sessionTTL)
+	if err != nil {
+		sendError(c, err)
+		return
+	}
+	setSessionCookie(c, token, int(sessionTTL.Seconds()))
+	c.Redirect(http.StatusSeeOther, cmp.Or(next, defaultNext))
 }
 
 // setSessionCookie stores value; a negative maxAge deletes the cookie. HttpOnly keeps
 // the token away from scripts and SameSite=Lax keeps it off cross-site form posts.
-func setSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{
+func setSessionCookie(c *gin.Context, value string, maxAge int) {
+	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    value,
 		Path:     "/",
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		Secure:   c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https",
 		SameSite: http.SameSiteLaxMode,
 	})
 }

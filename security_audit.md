@@ -4,7 +4,7 @@ Scope: the server started with `go run ./cmd/api` (`app.NewRouterWithDB`): the J
 API, the web UI, configuration and the database layer. The in-memory course router
 (`app.NewRouter`) has no accounts and is out of scope.
 
-Date: 2026-12-25. Code: the changes after commit `c12b903`. The access rules are in
+Date: 2026-12-25. Code: the changes after commit `067e11b`. The access rules are in
 [security_design.txt](security_design.txt).
 
 Status values: **Fixed** (the code closes the issue, and a test checks it where a test
@@ -98,26 +98,28 @@ trade-off, kept on purpose).
 ### 5. Weak or missing JWT secret, loose token checks
 - Severity: High. Status: Fixed.
 - Fix: the server does not start without `JWT_SECRET` or with a secret shorter than
-  32 bytes. Tokens must use HS256 and must have an expiry time, so `alg=none` and
-  tokens without `exp` are rejected.
-- Tests: `TestLoad_RejectsUnsafeSettings`, `TestParseTokenRejectsBadTokens`,
+  32 bytes. Only package `config` reads the secret; `auth.Service` gets the checked value.
+  Tokens must use HS256 and must have an expiry time, so `alg=none` and tokens without
+  `exp` are rejected.
+- Tests: `TestLoad_RejectsUnsafeSettings`, `TestUserByTokenRefusesBadTokens`,
   `TestAuthMiddleware`.
 
 ### 6. Account enumeration through sign-in
 - Severity: Medium. Status: Fixed.
 - Fix: an unknown email, a wrong password and a malformed request get the same `401`
   (API) or the same message (web). An unknown email still runs a bcrypt comparison
-  with a dummy hash, so the answer time is the same too (`auth.Authenticate`).
+  with a dummy hash, so the answer time is the same too (`auth.Service`).
 - Tests: `TestLoginRejectsBadCredentialsTheSameWay`.
 
 ### 7. Password guessing
 - Severity: Medium. Status: Fixed.
 - Fix: failed sign-ins are counted per client address: 5 for one email and 100 in all
   (finding 37) within 15 minutes. Then sign-in answers `429` with `Retry-After`, even for the right
-  password. The API and the web form share the counters. A successful sign-in resets
+  password. The API and the web form share the counters, because both sign in through
+  `auth.Service`. A sign-in without a password counts too. A successful sign-in resets
   only the counter of that email.
 - Tests: `TestAPISignInIsLimited`, `TestLoginLimitHoldsForParallelGuesses` (the API and
-  the web form together), `TestLoginLimiter`.
+  the web form together), `TestSignInLimitOfAnAccount`, `TestSignInCountsOnlyFailures`.
 
 ### 8. Client address spoofing with `X-Forwarded-For`
 - Severity: Medium. Status: Fixed.
@@ -125,11 +127,13 @@ trade-off, kept on purpose).
   address, get around the sign-in limit and write a false address to the log.
 - Fix: no proxy is trusted unless `TRUSTED_PROXIES` names it; invalid entries stop the
   server at startup.
+- The log had no address for a link-local IPv6 client (`fe80::1%en0`), because Gin cannot
+  read an address with a zone. Since 2026-12-25 the log shows `fe80::1`.
 - Tests: `TestClientIPTrustsOnlyConfiguredProxies`, `TestLoad_RejectsUnsafeSettings`.
 
 ### 9. Cross-site request forgery on web forms
 - Severity: Medium. Status: Fixed.
-- Fix: every web route goes through `http.CrossOriginProtection`, which rejects
+- Fix: every page goes through `http.CrossOriginProtection`, which rejects
   cross-site POST and DELETE requests by their `Sec-Fetch-Site` and `Origin` headers.
   The session cookie is `SameSite=Lax` as a second layer, and sign-out is a POST.
 - Tests: `TestWebFormsRejectCrossSiteRequests`.
@@ -156,8 +160,8 @@ trade-off, kept on purpose).
 - Severity: Medium. Status: Fixed.
 - Finding: a password over 72 bytes made bcrypt fail with `500`; any length was
   accepted; the password was trimmed silently.
-- Fix: passwords must be 8 to 72 bytes and are used exactly as given. Emails are
-  checked with `net/mail` and stored in lower case.
+- Fix: passwords must have at least 8 characters and at most 72 bytes, and are used
+  exactly as given. Emails are checked with `net/mail` and stored in lower case.
 - Tests: `TestValidatePassword`, `TestNormalizeEmail`, `TestRegister`,
   `TestRegisterShowsFormErrors`.
 
@@ -178,7 +182,9 @@ trade-off, kept on purpose).
 - Fix: a panic becomes `500 internal_server_error` with a generic message; the panic
   value and stack trace go only to the log. A database error that a client can cause
   becomes `404`, `409` or `422` with a text of the application
-  (`internal/repository/errors.go`). Every other error is the same generic `500`.
+  (`internal/repository/errors.go`). Every other error is a generic `500`: a page says
+  "The server could not complete the request. Try again.", and the reason is only in the
+  request log.
 - Tests: `TestAPIHidesDatabaseErrors`, `TestPagesHideDatabaseErrors`,
   `TestErrorsForTheClient`, `TestRecoveryLogsAPanicOnceAndWithoutTheRequest`.
 
@@ -200,9 +206,9 @@ trade-off, kept on purpose).
 
 ### 18. Passwords in logs
 - Severity: Low. Status: Fixed.
-- Fix: the request log holds the method, path, status, latency, client address and
-  user agent. Request bodies are never logged, and passwords travel only in bodies.
-  The SQL log is finding 25.
+- Fix: the request log holds the method, path, status, latency, client address, user
+  agent and the reason of a server error. Request bodies are never logged, and passwords
+  travel only in bodies. The SQL log is finding 25.
 
 ### 19. API role changes took effect only at the next sign-in
 - Severity: Medium. Status: Fixed.
@@ -210,10 +216,10 @@ trade-off, kept on purpose).
   account, its token kept the old rights for up to 24 hours.
 - Fix: `AuthMiddleware` loads the account of the token on every request (one query by
   primary key) and takes the role from the database. A removed account gets `401`.
-  The role in the token is now only information for the client. The web UI already
-  worked this way.
+  The token holds no role. The web UI already worked this way.
 - Tests: `TestAuthMiddleware` (cases "role comes from the database" and "removed
-  account"), `TestRoleIsReadOnEveryRequest` (the API and the pages).
+  account"), `TestRoleIsReadOnEveryRequest` (the API and the pages),
+  `TestTokenHoldsOnlyTheUserAndTheTime`.
 
 ### 20. No security headers
 - Severity: Medium. Status: Fixed.
@@ -224,10 +230,10 @@ trade-off, kept on purpose).
   `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`
   (`middleware.SecurityHeaders`). The policy allows scripts, styles and requests only
   from this server, no inline script and no framing (`frame-ancestors 'none'`). The
-  inline `onclick` handlers of the author page moved to `web/static/js/forms.js`, and
-  htmx no longer adds an inline `<style>`. Swagger UI gets its own policy that also
-  allows its CDN and inline styles, but still no inline script and no framing; its
-  start script moved to `swagger/init.js`.
+  inline `onclick` handlers of the author page are gone, and htmx no longer adds an
+  inline `<style>`. Swagger UI gets its own policy that also allows its CDN and inline
+  styles, but still no inline script and no framing; its start script moved to
+  `swagger/init.js`.
 - Tests: `TestSecurityHeaders`, `TestPagesHaveNoInlineScriptsOrStyles` (no page may
   use inline scripts, event handlers or style attributes, which the policy would
   block). Checked in Chrome: no policy violations on any page or in Swagger UI.
@@ -238,10 +244,10 @@ trade-off, kept on purpose).
   costs a bcrypt hash.
 - Fix: 20 registrations per client address per hour; then `429` with `Retry-After`.
   The API and the web form share the counter. A registration counts when it reaches
-  the password hash (a new account or a taken email); a malformed email or a short
-  password does not count, so a visitor can correct a typo.
+  the password hash (a new account or a taken email). A malformed email or a password of
+  a wrong length gets `422` and does not count, so a visitor can correct a typo.
 - Tests: `TestAPIRegistrationIsLimited`, `TestRegisterIsLimitedPerAddress` (the API and
-  the web form together), `TestRegistrationLimiter`.
+  the web form together), `TestRegistrationLimit`.
 
 ### 25. Emails and password hashes in the SQL log
 - Severity: Medium. Status: Fixed (2026-12-22).
@@ -300,12 +306,14 @@ trade-off, kept on purpose).
   although one client usually has a whole /64 network. The limiter also kept submitted
   emails of any length: 20 large forms took over 300 MB of memory.
 - Fix: an attempt takes its place before the password is checked, in one step with the
-  check. A right password, a server error or a typo in a registration frees the place.
-  IPv6 clients are counted by /64. The key holds a SHA-256 hash of the email.
+  check. A right password or a server error at sign-in frees the place.
+  The key holds a SHA-256 hash of the email. IPv6 clients are counted by their /64
+  network, because one device can choose any address in it. So all link-local clients
+  share one counter, as the clients behind one NAT do.
 - Tests: `TestLoginLimitHoldsForParallelGuesses` and `TestRegisterIsLimitedPerAddress`
   (the API and the web form together), `TestLimiterHoldsForParallelAttempts`,
   `TestAPIHidesDatabaseErrors` (server errors do not count), `TestNetworkOf`,
-  `TestLoginLimiterDoesNotStoreTheEmail`.
+  `TestSignInKeys` (no email in the keys).
 
 ### 30. The last administrator could lose the role
 - Severity: Low. Status: Fixed (2026-12-22).
@@ -322,7 +330,7 @@ trade-off, kept on purpose).
   A page of a signed-in user shows the email and the role. The copies stayed after
   sign-out, so the next person at a shared computer could read them.
 - Fix: the history cache of htmx is off (`historyCacheSize` in
-  `web/templates/layout.templ`). The first search after the update deletes old copies.
+  `web/templates/page.templ`). The first search after the update deletes old copies.
 - Tests: `TestPagesLeaveNoCopiesInTheBrowser`. Checked in Chrome before and after the
   change.
 
@@ -347,7 +355,7 @@ trade-off, kept on purpose).
 - Fix: the limit of an address is 100. The limit of 5 for one email stays, so guessing the
   password of one account is not easier. What is left: one address can try up to 100
   passwords in 15 minutes across different accounts.
-- Tests: `TestLoginLimiterLeavesRoomForASharedAddress`, `TestLoginLimiter`.
+- Tests: `TestSignInLimitOfAnAddress`, `TestSignInLimitOfAnAccount`.
 
 ### 38. Swagger UI kept the token in the browser
 - Severity: Low. Status: Fixed (2026-12-25).
@@ -388,10 +396,10 @@ trade-off, kept on purpose).
 
 ### 24. Registration shows whether an email is taken
 - Severity: Low. Status: Accepted.
-- The answer `duplicate_email` (web: "An account with this email already exists")
-  tells whether an email has an account. Hiding it needs email confirmation, which the
-  project does not have. The registration limit (finding 21) slows down such probing
-  to 20 emails per address per hour.
+- The answer `409` "an account with this email already exists" (API code
+  `duplicate_email`) tells whether an email has an account. Hiding it needs email
+  confirmation, which the project does not have. The registration limit (finding 21) slows
+  down such probing to 20 emails per address per hour.
 
 ## Open
 

@@ -28,7 +28,7 @@ func requestLog(t *testing.T, target string) string {
 	for _, path := range []string{"/loans", "/clock"} {
 		router.GET(path, func(c *gin.Context) { c.Status(http.StatusOK) })
 	}
-	router.GET("/failure", func(c *gin.Context) { apierror.Internal(c, errors.New("the disk is full")) })
+	router.GET("/failure", func(c *gin.Context) { apierror.Fail(c, errors.New("the disk is full")) })
 	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, target, nil))
 	return out.String()
 }

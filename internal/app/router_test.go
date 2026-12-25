@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"libratrack/internal/middleware"
 )
@@ -29,7 +30,7 @@ func TestRouterBasics(t *testing.T) {
 		{name: "openapi spec", method: http.MethodGet, path: "/swagger/openapi.yaml", status: http.StatusOK, contentType: "application/yaml", contains: "openapi: 3"},
 		{name: "unknown swagger file", method: http.MethodGet, path: "/swagger/missing.js", status: http.StatusNotFound, contentType: "application/json"},
 		{name: "swagger init script", method: http.MethodGet, path: "/swagger/init.js", status: http.StatusOK, contentType: "text/javascript", contains: "SwaggerUIBundle"},
-		{name: "start page with a live clock", method: http.MethodGet, path: "/", status: http.StatusOK, contentType: "text/html", contains: `hx-get="/clock" hx-trigger="every 2s"`},
+		{name: "start page with a live clock", method: http.MethodGet, path: "/", status: http.StatusOK, contentType: "text/html", contains: `hx-get="/clock" hx-trigger="every 2s" data-quiet`},
 		{name: "bundled htmx", method: http.MethodGet, path: "/static/js/htmx.min.js", status: http.StatusOK, contentType: "javascript"},
 		{name: "form helpers", method: http.MethodGet, path: "/static/js/forms.js", status: http.StatusOK, contentType: "javascript"},
 		{name: "stylesheet", method: http.MethodGet, path: "/static/css/styles.css", status: http.StatusOK, contentType: "text/css"},
@@ -48,6 +49,24 @@ func TestRouterBasics(t *testing.T) {
 				t.Fatalf("body does not contain %q: %.300s", tt.contains, res.Body.String())
 			}
 		})
+	}
+}
+
+// Every open start page asks for the time 1800 times an hour, so the answer must not cost a
+// query, not even for the user of the session. Without a database every query is a 500.
+func TestClockNeedsNoDatabase(t *testing.T) {
+	p := newProductWithoutDB(t)
+	token := newToken(t, jwtSecret, 1)
+	if res := p.open(token, "/"); res.Code != http.StatusInternalServerError {
+		t.Fatalf("the start page must look for the user here, got %d", res.Code)
+	}
+
+	res := p.open(token, "/clock")
+	if _, err := time.Parse(time.RFC1123, res.Body.String()); err != nil || res.Code != http.StatusOK {
+		t.Fatalf("got %d %q, want only the time: %v", res.Code, res.Body.String(), err)
+	}
+	if kind := res.Header().Get("Content-Type"); kind != "text/plain; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want text/plain", kind)
 	}
 }
 
@@ -83,6 +102,7 @@ func TestWebFormsRejectCrossSiteRequests(t *testing.T) {
 		{name: "foreign Origin", path: "/books", headers: map[string]string{"Origin": "https://evil.example"}, want: http.StatusForbidden},
 		{name: "cross-site sign-in", path: "/login", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusForbidden},
 		{name: "cross-site registration", path: "/register", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusForbidden},
+		{name: "cross-site sign-out", path: "/logout", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusForbidden},
 		{name: "same-origin form post", path: "/books", headers: map[string]string{"Sec-Fetch-Site": "same-origin"}, want: http.StatusSeeOther},
 		{name: "client without browser headers", path: "/books", want: http.StatusSeeOther},
 		{name: "the JSON API is not affected", path: "/api/v1/books", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusUnauthorized},
@@ -127,8 +147,8 @@ func TestProtectedWebRoutesSendAnonymousVisitorsToSignIn(t *testing.T) {
 				t.Errorf("got %d to %q, want 303 to %q", res.Code, res.Header().Get("Location"), tt.location)
 			}
 			req.Header.Set("HX-Request", "true")
-			if res := p.browse("", req); res.Code != http.StatusUnauthorized || res.Header().Get("HX-Redirect") != tt.location {
-				t.Errorf("htmx got %d to %q, want 401 to %q", res.Code, res.Header().Get("HX-Redirect"), tt.location)
+			if res := p.browse("", req); res.Code != http.StatusUnauthorized || res.Header().Get("HX-Redirect") != tt.location || res.Body.Len() != 0 {
+				t.Errorf("htmx got %d to %q, want 401 to %q and no page: %s", res.Code, res.Header().Get("HX-Redirect"), tt.location, res.Body.String())
 			}
 		})
 	}

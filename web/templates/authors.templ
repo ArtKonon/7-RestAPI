@@ -1,0 +1,99 @@
+package templates
+
+import (
+	"fmt"
+
+	"libratrack/internal/model"
+)
+
+// BooksPerAuthor is the number of titles in a row of the author list. The store returns one
+// more title when there are more books: the row then ends with a link to all of them.
+const BooksPerAuthor = 10
+
+// AuthorRowID is the HTML id of the row that shows an author.
+func AuthorRowID(id int) string {
+	return fmt.Sprintf("author-row-%d", id)
+}
+
+templ AuthorsPage(authors []model.Author, list List, viewer Viewer) {
+	@Page("Authors", "/authors", viewer) {
+		<header class="topbar">
+			<div>
+				<h1>Authors</h1>
+				<p>Short biographies and the books connected to each writer.</p>
+			</div>
+		</header>
+		@searchForm(list, "Search by author, title or bio")
+		@results(list, "authors", len(authors) == 0) {
+			<table class="book-table">
+				<thead>
+					<tr>
+						<th>Author</th>
+						<th>Bio</th>
+						<th>Books</th>
+						if viewer.CanEdit() {
+							<th>Actions</th>
+						}
+					</tr>
+				</thead>
+				<tbody>
+					for _, author := range authors {
+						<tr id={ AuthorRowID(author.ID) }>
+							<td>{ author.FullName }</td>
+							<td>
+								if author.BioText() == "" {
+									<span class="muted-text">No biography yet.</span>
+								} else {
+									{ author.BioText() }
+								}
+							</td>
+							<td>
+								<ul class="book-list">
+									for _, book := range author.Books[:min(len(author.Books), BooksPerAuthor)] {
+										<li>{ book.Title }</li>
+									}
+									if len(author.Books) > BooksPerAuthor {
+										<li><a href={ List{Path: "/books", Query: author.FullName}.Address(1) }>All books by this author</a></li>
+									}
+								</ul>
+							</td>
+							if viewer.CanEdit() {
+								<td class="actions">
+									<a class="button small secondary" href={ fmt.Sprintf("/authors/%d/edit", author.ID) }>Edit</a>
+								</td>
+							}
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+	}
+}
+
+templ AuthorFormPage(author model.Author, problem string, viewer Viewer) {
+	@Page("Edit author", "/authors", viewer) {
+		<header class="topbar">
+			<div>
+				<h1>Edit author</h1>
+			</div>
+			<a class="button secondary" href="/authors">Back to authors</a>
+		</header>
+		@formProblem(problem)
+		<form class="book-form" method="post" action={ fmt.Sprintf("/authors/%d", author.ID) }>
+			<div class="field-group">
+				<div class="field">
+					<label for="name">Name</label>
+					<input id="name" name="name" type="text" value={ author.FullName } maxlength="255" required/>
+				</div>
+			</div>
+			<div class="field field-block">
+				<label for="bio">Bio</label>
+				<textarea id="bio" name="bio" rows="6">{ author.BioText() }</textarea>
+			</div>
+			<div class="form-actions left">
+				<a class="button secondary" href="/authors">Cancel</a>
+				<button class="button primary" type="submit">Save changes</button>
+			</div>
+		</form>
+	}
+}

@@ -1,19 +1,9 @@
-package pages
+package templates
 
-import (
-	"time"
-
-	layout "libratrack/web/templates"
-	"libratrack/web/templates/partials"
-)
-
-templ StartPage(viewer partials.Viewer) {
-	@layout.Base("Project", StartContent(viewer))
-}
-
-templ StartContent(viewer partials.Viewer) {
-	<main class="container">
-		@partials.MainNav("home", viewer)
+// StartPage presents the project. clock is the time of the server; htmx replaces it with the
+// answer of /clock every 2 seconds.
+templ StartPage(clock string, viewer Viewer) {
+	@Page("Project", "/", viewer) {
 		<section class="hero-panel">
 			<div class="hero-copy">
 				<div class="eyebrow">Project overview</div>
@@ -45,13 +35,10 @@ templ StartContent(viewer partials.Viewer) {
 				</div>
 				<div class="metric-card">
 					<span class="metric-label">Live</span>
-					<div id="clock-box" class="mini-clock" hx-get="/clock" hx-trigger="every 2s" hx-target="#clock-box" hx-swap="innerHTML" data-quiet>
-						@ClockBox(currentClock())
-					</div>
+					<div class="mini-clock" hx-get="/clock" hx-trigger="every 2s" data-quiet>{ clock }</div>
 				</div>
 			</div>
 		</section>
-
 		<div class="grid two-cols">
 			<section class="info-card">
 				<h2>What the project is</h2>
@@ -95,13 +82,5 @@ templ StartContent(viewer partials.Viewer) {
 				</div>
 			</section>
 		</div>
-	</main>
-}
-
-templ ClockBox(value string) {
-	<span>{ value }</span>
-}
-
-func currentClock() string {
-	return time.Now().Format(time.RFC1123)
+	}
 }

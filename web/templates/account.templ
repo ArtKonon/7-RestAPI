@@ -1,0 +1,93 @@
+package templates
+
+import "net/url"
+
+// AccountForm holds what a refused sign-in or registration form shows again. It has no
+// password: a page must never contain one.
+type AccountForm struct {
+	Email string
+	Next  string // local path to open afterwards
+}
+
+// withNext returns the address of the other account page. It keeps ?next=, so the visitor
+// still returns to the page they came from.
+func withNext(path, next string) string {
+	if next == "" {
+		return path
+	}
+	return path + "?next=" + url.QueryEscape(next)
+}
+
+templ LoginPage(form AccountForm, problem string, viewer Viewer) {
+	@Page("Sign in", "/login", viewer) {
+		<header class="page-header">
+			<div class="eyebrow">Account</div>
+			<h1>Sign in</h1>
+			<p class="muted-text">Librarians and administrators sign in to change the catalog. Reading the catalog needs no account.</p>
+		</header>
+		if viewer.SignedIn() {
+			<p class="welcome-text">Signed in as { viewer.Email } ({ viewer.Role }).</p>
+			if !viewer.CanEdit() {
+				<p class="muted-text">This account can read the catalog. Ask an administrator for the librarian role to change it.</p>
+			}
+		} else {
+			@formProblem(problem)
+			<form class="book-form" method="post" action="/login">
+				<input type="hidden" name="next" value={ form.Next }/>
+				<div class="field-group">
+					<div class="field">
+						<label for="email">Email</label>
+						<input id="email" name="email" type="email" autocomplete="username" value={ form.Email } required/>
+					</div>
+					<div class="field">
+						<label for="password">Password</label>
+						<input id="password" name="password" type="password" autocomplete="current-password" required/>
+					</div>
+				</div>
+				<div class="form-actions left">
+					<button class="button primary" type="submit">Sign in</button>
+				</div>
+			</form>
+			<p class="muted-text">No account yet? <a href={ withNext("/register", form.Next) }>Create an account</a>.</p>
+		}
+	}
+}
+
+templ RegisterPage(form AccountForm, problem string, viewer Viewer) {
+	@Page("Create account", "/register", viewer) {
+		<header class="page-header">
+			<div class="eyebrow">Account</div>
+			<h1>Create account</h1>
+			<p class="muted-text">A new account is a reader account. An administrator gives the librarian role to library staff.</p>
+		</header>
+		if viewer.SignedIn() {
+			<p class="welcome-text">You are signed in as { viewer.Email } ({ viewer.Role }). Sign out to create another account.</p>
+		} else {
+			@formProblem(problem)
+			<form class="book-form" method="post" action="/register">
+				<input type="hidden" name="next" value={ form.Next }/>
+				<div class="field-group">
+					<div class="field">
+						<label for="email">Email</label>
+						<input id="email" name="email" type="email" autocomplete="email" value={ form.Email } required/>
+					</div>
+				</div>
+				<div class="field-group">
+					<div class="field">
+						<label for="password">Password</label>
+						<input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required aria-describedby="password-hint"/>
+						<small id="password-hint" class="field-hint">At least 8 characters.</small>
+					</div>
+					<div class="field">
+						<label for="password_confirm">Repeat password</label>
+						<input id="password_confirm" name="password_confirm" type="password" autocomplete="new-password" required data-match="password" data-match-message="The passwords do not match."/>
+					</div>
+				</div>
+				<div class="form-actions left">
+					<button class="button primary" type="submit">Create account</button>
+				</div>
+			</form>
+			<p class="muted-text">Already have an account? <a href={ withNext("/login", form.Next) }>Sign in</a>.</p>
+		}
+	}
+}

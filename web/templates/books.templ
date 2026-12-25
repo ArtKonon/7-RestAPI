@@ -1,0 +1,162 @@
+package templates
+
+import (
+	"fmt"
+
+	"libratrack/internal/model"
+)
+
+// BookForm holds the texts of the book form as the user typed them.
+type BookForm struct {
+	ID       int // 0 is a new book
+	Title    string
+	ISBN     string
+	Authors  string // one name on each line
+	Category string
+	Status   string
+	Price    string
+}
+
+// target returns the title of the form and the address that saves it.
+func (f BookForm) target() (title, action string) {
+	if f.ID == 0 {
+		return "Create book", "/books"
+	}
+	return "Edit book", fmt.Sprintf("/books/%d", f.ID)
+}
+
+// bookStatuses are the statuses of a book in the order of the form.
+var bookStatuses = []struct{ value, label string }{
+	{model.BookStatusAvailable, "Available"},
+	{model.BookStatusCheckedOut, "Checked out"},
+	{model.BookStatusArchived, "Archived"},
+}
+
+func statusLabel(value string) string {
+	for _, status := range bookStatuses {
+		if status.value == value {
+			return status.label
+		}
+	}
+	return value
+}
+
+// BookRowID is the HTML id of the row that shows a book.
+func BookRowID(id int) string {
+	return fmt.Sprintf("book-row-%d", id)
+}
+
+templ BooksPage(books []model.Book, list List, viewer Viewer) {
+	@Page("Books", "/books", viewer) {
+		<header class="topbar">
+			<div>
+				<h1>Books</h1>
+				<p>Overview of the catalog and quick access to create or update records.</p>
+			</div>
+			if viewer.CanEdit() {
+				<a class="button primary" href="/books/new">Create book</a>
+			}
+		</header>
+		@searchForm(list, "Search by title, author or category")
+		@results(list, "books", len(books) == 0) {
+			<table class="book-table">
+				<thead>
+					<tr>
+						<th>Title</th>
+						<th>ISBN</th>
+						<th>Author</th>
+						<th>Category</th>
+						<th>Status</th>
+						<th>Price</th>
+						if viewer.CanEdit() {
+							<th>Actions</th>
+						}
+					</tr>
+				</thead>
+				<tbody>
+					for _, book := range books {
+						<tr id={ BookRowID(book.ID) }>
+							<td>{ book.Title }</td>
+							<td>{ book.ISBN }</td>
+							<td>{ book.AuthorNames() }</td>
+							<td>{ book.Category.Name }</td>
+							<td>{ statusLabel(book.Status) }</td>
+							<td>{ book.PriceText() }</td>
+							if viewer.CanEdit() {
+								<td class="actions">
+									<a class="button small secondary" href={ fmt.Sprintf("/books/%d/edit", book.ID) }>Edit</a>
+									<button
+										type="button"
+										class="button small danger"
+										hx-delete={ fmt.Sprintf("/books/%d", book.ID) }
+										hx-confirm="Delete this book? Its copies and loan history are deleted too."
+										hx-target="closest tr"
+										hx-swap="outerHTML"
+									>
+										Delete
+									</button>
+								</td>
+							}
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+	}
+}
+
+templ BookFormPage(form BookForm, problem string, viewer Viewer) {
+	{{ title, action := form.target() }}
+	@Page(title, "/books", viewer) {
+		<header class="topbar">
+			<div class="topbar-left">
+				<a class="button secondary" href="/books">Back to list</a>
+				<div>
+					<h1>{ title }</h1>
+				</div>
+			</div>
+		</header>
+		@formProblem(problem)
+		<form class="book-form" method="post" action={ action }>
+			<div class="field-group">
+				<div class="field">
+					<label for="title">Title</label>
+					<input id="title" name="title" type="text" value={ form.Title } maxlength="255" required/>
+				</div>
+				<div class="field">
+					<label for="isbn">ISBN</label>
+					<input id="isbn" name="isbn" type="text" value={ form.ISBN } maxlength="64" required/>
+				</div>
+			</div>
+			<div class="field-group">
+				<div class="field">
+					<label for="author">Authors</label>
+					<textarea id="author" name="author" rows="3" required aria-describedby="author-hint">{ form.Authors }</textarea>
+					<small id="author-hint" class="field-hint">One author per line.</small>
+				</div>
+				<div class="field">
+					<label for="category">Category</label>
+					<input id="category" name="category" type="text" value={ form.Category } maxlength="255" required/>
+				</div>
+			</div>
+			<div class="field-group">
+				<div class="field">
+					<label for="status">Status</label>
+					<select id="status" name="status">
+						for _, status := range bookStatuses {
+							<option value={ status.value } selected?={ status.value == form.Status }>{ status.label }</option>
+						}
+					</select>
+				</div>
+				<div class="field">
+					<label for="price">Price</label>
+					<input id="price" name="price" type="number" min="0" max="99999999.99" step="0.01" inputmode="decimal" value={ form.Price }/>
+				</div>
+			</div>
+			<div class="form-actions left">
+				<a class="button secondary" href="/books">Back to list</a>
+				<button class="button primary" type="submit">Save</button>
+			</div>
+		</form>
+	}
+}

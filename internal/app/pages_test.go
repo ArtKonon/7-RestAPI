@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"html"
@@ -14,8 +15,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"libratrack/internal/auth"
 	"libratrack/internal/model"
 )
 
@@ -58,13 +61,30 @@ func newLibrary(t *testing.T, count int) (p product, librarian string) {
 	return p, librarian
 }
 
+// requestLog returns the request log. Call it before the router is created, because the
+// router keeps the writer.
+func requestLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var log bytes.Buffer
+	previous := gin.DefaultWriter
+	gin.DefaultWriter = &log
+	t.Cleanup(func() { gin.DefaultWriter = previous })
+	return &log
+}
+
+// catalog returns all books and authors with the time of their last change. Two equal texts
+// mean that no request between them stored anything.
+func (p product) catalog() string {
+	return p.send("", "GET", "/api/v1/books", "").Body.String() + p.send("", "GET", "/api/v1/authors", "").Body.String()
+}
+
 // The visitor starts at / and follows every link. No link may be broken, and the links
 // must lead to every page.
 func TestLinksLeadToEveryPage(t *testing.T) {
 	p, librarian := newLibrary(t, 1)
 	link := regexp.MustCompile(`(?:href|src)="(/[^"#]*)`)
 	for token, pages := range map[string][]string{
-		"":        {"/books", "/authors", "/login", "/register"},
+		"":        {"/books", "/authors", "/login", "/register", "/static/js/forms.js", "/static/css/styles.css"},
 		librarian: {"/books", "/authors", "/books/new", "/books/1/edit", "/authors/1/edit"},
 	} {
 		opened := map[string]bool{}
@@ -76,6 +96,7 @@ func TestLinksLeadToEveryPage(t *testing.T) {
 			res := p.open(token, links[0])
 			if res.Code != http.StatusOK {
 				t.Errorf("a page has a link to %s, which answers %d", links[0], res.Code)
+				continue // a redirect has a link too, and it could lead back here for ever
 			}
 			if strings.HasPrefix(res.Header().Get("Content-Type"), "text/html") {
 				for _, match := range link.FindAllStringSubmatch(res.Body.String(), -1) {
@@ -106,8 +127,8 @@ func TestFormsSendWhatTheServerReads(t *testing.T) {
 		if fields := filled(page).Encode(); fields != form.fields {
 			t.Errorf("%s: the form sends %s, want %s", form.path, fields, form.fields)
 		}
-		if !strings.Contains(page, "<h1>"+form.heading+"</h1>") {
-			t.Errorf("%s: the page has no heading %q", form.path, form.heading)
+		if !strings.Contains(page, "<h1>"+form.heading+"</h1>") || !strings.Contains(page, "<title>"+form.heading+"</title>") || strings.Contains(page, `role="alert"`) {
+			t.Errorf("%s: want the heading and the title %q and no problem yet", form.path, form.heading)
 		}
 		// With GET the values, a password too, would be in the address.
 		if !strings.Contains(page, `method="post" action="`+form.action+`"`) {
@@ -157,7 +178,11 @@ func TestSavingAnUnchangedFormKeepsTheBook(t *testing.T) {
 	var before, after map[string]any
 	p.want(200, "", "GET", "/books/1", "", &before)
 
-	form := filled(p.open(librarian, "/books/1/edit").Body.String())
+	page := p.open(librarian, "/books/1/edit").Body.String()
+	if !strings.Contains(page, `step="0.01"`) || !strings.Contains(page, ">Archived</option>") {
+		t.Errorf("want a price with decimals and names for the statuses: %s", page)
+	}
+	form := filled(page)
 	if res := p.submit(librarian, "/books/1", form); res.Code != http.StatusSeeOther {
 		t.Fatalf("save %v: status %d, want 303: %s", form, res.Code, res.Body.String())
 	}
@@ -257,47 +282,94 @@ func TestFormsShowValuesTheDatabaseRejects(t *testing.T) {
 	}
 }
 
-// When the database fails, the answer is a 500 without the SQL error.
+// When the database fails, the user reads only that it did not work, and a form comes back
+// with the typed values. The reason is in the request log.
 func TestPagesHideDatabaseErrors(t *testing.T) {
+	log := requestLog(t)
 	p, librarian := newLibrary(t, 1)
-	if err := p.db.Exec("DROP TABLE books, authors, categories CASCADE").Error; err != nil {
-		t.Fatalf("break the database: %v", err)
-	}
-	for name, res := range map[string]*httptest.ResponseRecorder{
-		"book list":   p.open("", "/books"),
-		"author list": p.open("", "/authors"),
-		"book form":   p.open(librarian, "/books/1/edit"),
-		"author form": p.open(librarian, "/authors/1/edit"),
-		"new book":    p.submit(librarian, "/books", bookForm("New", "1", "Author 001")),
-		"save book":   p.submit(librarian, "/books/1", bookForm("Changed", "1", "Author 001")),
-		"save author": p.submit(librarian, "/authors/1", url.Values{"name": {"Changed"}}),
-		"delete book": p.browse(librarian, httptest.NewRequest(http.MethodDelete, "/books/1", nil)),
-	} {
-		if res.Code != http.StatusInternalServerError || res.Body.String() != "internal server error\n" {
-			t.Errorf("%s: got %d %q, want 500 without details", name, res.Code, res.Body.String())
+	run := func(sql string) {
+		if err := p.db.Exec(sql).Error; err != nil {
+			t.Fatalf("%s: %v", sql, err)
 		}
+	}
+	check := func(name string, res *httptest.ResponseRecorder, status int, wants ...string) {
+		body := res.Body.String()
+		for _, want := range wants {
+			if res.Code != status || !strings.Contains(body, want) || strings.Contains(body, "SQLSTATE") {
+				t.Errorf("%s: got %d, want %d with %q and without the SQL error: %s", name, res.Code, status, want, body)
+			}
+		}
+		if !strings.Contains(log.String(), "SQLSTATE") {
+			t.Errorf("%s: the request log does not say why it failed: %q", name, log.String())
+		}
+		log.Reset()
+	}
+	const failure = "The server could not complete the request. Try again."
+
+	// The store can still read, but every save fails.
+	run(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE ''broken''; END';
+		CREATE TRIGGER refuse BEFORE INSERT OR UPDATE ON books EXECUTE FUNCTION refuse();
+		CREATE TRIGGER refuse BEFORE INSERT OR UPDATE ON authors EXECUTE FUNCTION refuse()`)
+	for path, form := range map[string]url.Values{
+		"/books":     bookForm("Typed", "1", "Author 001"),
+		"/books/1":   bookForm("Typed", "1", "Author 001"),
+		"/authors/1": {"name": {"Typed"}},
+	} {
+		check("save "+path, p.submit(librarian, path, form), http.StatusInternalServerError, failure, `value="Typed"`)
+	}
+
+	run("DROP TABLE books, authors, categories CASCADE")
+	for _, path := range []string{"/books", "/authors", "/books/1/edit", "/authors/1/edit"} {
+		check(path, p.open(librarian, path), http.StatusInternalServerError, failure)
+	}
+	check("save a book that cannot be read", p.submit(librarian, "/books/1", bookForm("Typed", "1", "Author 001")), http.StatusInternalServerError, failure, `value="Typed"`)
+	check("delete", p.browse(librarian, httptest.NewRequest(http.MethodDelete, "/books/1", nil)), http.StatusInternalServerError, failure)
+
+	// The server cannot tell who the user is. It must not send a librarian to the sign-in
+	// form, and it must not go on without the user.
+	run("DROP TABLE users CASCADE")
+	remove := httptest.NewRequest(http.MethodDelete, "/books/1", nil)
+	remove.Header.Set("HX-Request", "true")
+	for name, send := range map[string]func() *httptest.ResponseRecorder{
+		"session of a page": func() *httptest.ResponseRecorder { return p.open(librarian, "/") },
+		"session of a form": func() *httptest.ResponseRecorder {
+			return p.submit(librarian, "/books", bookForm("Typed", "1", "Author 001"))
+		},
+		"session of a delete": func() *httptest.ResponseRecorder { return p.browse(librarian, remove) },
+	} {
+		res := send()
+		if res.Body.String() != failure {
+			t.Errorf("%s: want only the text of the failure", name)
+		}
+		check(name, res, http.StatusInternalServerError, failure)
+	}
+	typed := `value="typed@example.com"`
+	check("register", p.submit("", "/register", registrationForm("typed@example.com", password, password, "")), http.StatusInternalServerError, failure, typed)
+	for range auth.SignInFailuresPerAccount + 1 { // it says nothing about the password, so it does not count
+		check("sign in", p.submit("", "/login", loginForm("typed@example.com", password, "")), http.StatusInternalServerError, failure, typed)
 	}
 }
 
 // htmx replaces the row with the answer, so a successful one is empty. forms.js shows the
 // plain text of a refused delete: it must tell the user what happened and what to do.
 func TestDeleteBookExplainsARefusal(t *testing.T) {
-	p, librarian := newLibrary(t, 2)
+	p, librarian := newLibrary(t, 3)
 	p.account("reader@example.com", model.RoleReader)
-	p.want(201, librarian, "POST", "/books/2/copies", `{"inventory_no":"INV-1"}`, nil)
+	p.want(201, librarian, "POST", "/books/3/copies", `{"inventory_no":"INV-1"}`, nil)
 	p.want(201, librarian, "POST", "/loans", `{"copy_id":1,"user_email":"reader@example.com"}`, nil)
 
 	for _, step := range []struct {
-		name, path string
-		wantCode   int
-		wantText   string
+		name, htmx, path string
+		wantCode         int
+		wantText         string
 	}{
-		{"a book without copies", "/books/1", http.StatusOK, ""},
-		{"a deleted book", "/books/1", http.StatusNotFound, "This book is already deleted. Reload the page.\n"},
-		{"a book with a copy on loan", "/books/2", http.StatusConflict, "A copy of this book is on loan. Take it back before you delete the book.\n"},
+		{"a book without copies", "true", "/books/1", http.StatusOK, ""},
+		{"the same without htmx", "", "/books/2", http.StatusOK, ""},
+		{"a deleted book", "true", "/books/1", http.StatusNotFound, "This book is already deleted. Reload the page."},
+		{"a book with a copy on loan", "true", "/books/3", http.StatusConflict, "A copy of this book is on loan. Take it back before you delete the book."},
 	} {
 		req := httptest.NewRequest(http.MethodDelete, step.path, nil)
-		req.Header.Set("HX-Request", "true")
+		req.Header.Set("HX-Request", step.htmx)
 		res := p.browse(librarian, req)
 		if res.Code != step.wantCode || res.Body.String() != step.wantText {
 			t.Fatalf("%s: got %d %q, want %d %q", step.name, res.Code, res.Body.String(), step.wantCode, step.wantText)
@@ -306,21 +378,32 @@ func TestDeleteBookExplainsARefusal(t *testing.T) {
 			t.Fatalf("%s: Content-Type = %q, want text/plain", step.name, kind)
 		}
 	}
+	if left := p.ids("", "/books"); left != "[3]" {
+		t.Errorf("the books %s are left, want only the book on loan", left)
+	}
 }
 
 func TestFormAddressesNeedAKnownID(t *testing.T) {
 	p, librarian := newLibrary(t, 1)
-	for id, want := range map[string]int{"99": http.StatusNotFound, "0": http.StatusBadRequest, "abc": http.StatusBadRequest} {
-		for name, res := range map[string]*httptest.ResponseRecorder{
-			"book form":   p.open(librarian, "/books/"+id+"/edit"),
-			"save book":   p.submit(librarian, "/books/"+id, bookForm("Changed", "1", "Author 001")),
-			"author form": p.open(librarian, "/authors/"+id+"/edit"),
-			"save author": p.submit(librarian, "/authors/"+id, url.Values{"name": {"Changed"}}),
+	before := p.catalog()
+	for _, id := range []string{"99", "0", "-5", "abc", "9223372036854775808"} { // the last one is too large for int64
+		for _, answer := range []struct {
+			want string
+			res  *httptest.ResponseRecorder
+		}{
+			{"Book not found.", p.open(librarian, "/books/"+id+"/edit")},
+			{"Book not found.", p.submit(librarian, "/books/"+id, bookForm("Changed", "1", "Author 001"))},
+			{"This book is already deleted.", p.browse(librarian, httptest.NewRequest(http.MethodDelete, "/books/"+id, nil))},
+			{"Author not found.", p.open(librarian, "/authors/"+id+"/edit")},
+			{"Author not found.", p.submit(librarian, "/authors/"+id, url.Values{"name": {"Changed"}})},
 		} {
-			if res.Code != want {
-				t.Errorf("%s with id %s: status %d, want %d", name, id, res.Code, want)
+			if answer.res.Code != http.StatusNotFound || !strings.Contains(answer.res.Body.String(), answer.want) {
+				t.Errorf("id %s: got %d, want 404 with %q: %s", id, answer.res.Code, answer.want, answer.res.Body.String())
 			}
 		}
+	}
+	if after := p.catalog(); after != before {
+		t.Errorf("a wrong id changed the catalog\nfrom %s\nto   %s", before, after)
 	}
 }
 
@@ -442,7 +525,7 @@ func TestEmptyListsSayWhy(t *testing.T) {
 }
 
 func TestListsShowPagesOf50Rows(t *testing.T) {
-	p, _ := newLibrary(t, 120)
+	p, _ := newLibrary(t, 150)
 	row := regexp.MustCompile(`<td>Author (\d+)</td>`)
 	link := regexp.MustCompile(`<a class="button secondary" rel="(prev|next)" href="([^"]+)">`)
 
@@ -453,10 +536,11 @@ func TestListsShowPagesOf50Rows(t *testing.T) {
 	}{
 		{query: "", first: "001", last: "050", next: "?page=2"},
 		{query: "?page=2", first: "051", last: "100", prev: "PATH", next: "?page=3"},
-		{query: "?page=3", first: "101", last: "120", prev: "?page=2"},
+		{query: "?page=3", first: "101", last: "150", prev: "?page=2"}, // a full last page
 		{query: "?q=book", first: "001", last: "050", next: "?page=2&q=book"},
 		{query: "?q=book&page=2", first: "051", last: "100", prev: "?q=book", next: "?page=3&q=book"},
-		{query: "?q=book+12", first: "120", last: "120"},
+		{query: "?q=book+12", first: "120", last: "129"},
+		{query: "?q=%zz", first: "001", last: "050", next: "?page=2"},
 		{query: "?page=0", first: "001", last: "050", next: "?page=2"},
 		{query: "?page=-1", first: "001", last: "050", next: "?page=2"},
 		{query: "?page=abc", first: "001", last: "050", next: "?page=2"},
@@ -484,10 +568,13 @@ func TestListsShowPagesOf50Rows(t *testing.T) {
 				for _, match := range link.FindAllStringSubmatch(res.Body.String(), -1) {
 					got[match[1]] = html.UnescapeString(match[2])
 				}
-				if !maps.Equal(got, want) {
+				if !maps.Equal(got, want) || strings.Contains(res.Body.String(), `class="pager"`) != (len(want) > 0) {
 					t.Fatalf("links %v, want %v", got, want)
 				}
 			})
+		}
+		if body := p.open("", path+"?page=2").Body.String(); !strings.Contains(body, "<span>Page 2</span>") {
+			t.Errorf("%s?page=2 does not show its number: %s", path, body)
 		}
 		// Beyond the last page the visitor goes back to the first one.
 		for query, want := range map[string]string{"?page=4": path, "?page=4&q=book": path + "?q=book"} {
@@ -504,10 +591,10 @@ func TestLiveSearchReplacesOnlyTheResults(t *testing.T) {
 	p, _ := newLibrary(t, 1)
 	formTag := regexp.MustCompile(`<form class="search-form"[^>]*>`)
 	for _, path := range []string{"/books", "/authors"} {
-		body := p.open("", path+"?q=001").Body.String()
+		body := p.open("", path+"?q=%20001%00%FF").Body.String()
 
 		form := formTag.FindString(body)
-		for _, want := range []string{`hx-get="` + path + `"`, `hx-target="#results"`, `hx-select="#results"`, `hx-swap="outerHTML"`, `hx-replace-url="true"`} {
+		for _, want := range []string{`action="` + path + `" method="get"`, `hx-get="` + path + `"`, `hx-trigger="input changed delay:250ms"`, `hx-target="#results"`, `hx-select="#results"`, `hx-swap="outerHTML"`, `hx-replace-url="true"`} {
 			if !strings.Contains(form, want) {
 				t.Errorf("%s: the search form has no %s: %s", path, want, form)
 			}
@@ -519,20 +606,31 @@ func TestLiveSearchReplacesOnlyTheResults(t *testing.T) {
 	}
 }
 
-// An htmx request gets a part of the page from the same address. Without Vary a browser
-// may show that part as the whole page when the visitor goes back.
-func TestPagesVaryByTheKindOfRequest(t *testing.T) {
-	p := newEmptyProduct(t)
-	for _, path := range []string{"/books?q=dune", "/clock"} {
-		for _, htmx := range []string{"", "true"} {
+// htmx gets the same page as a browser and takes its part out of it (hx-select). With two
+// answers for one address the Back button could show a part as the whole page.
+func TestHTMXGetsTheSamePagesAsABrowser(t *testing.T) {
+	p, librarian := newLibrary(t, 1)
+	clock := regexp.MustCompile(`\w+, \d+ \w+ \d{4} [\d:]+`) // it can tick between the two requests
+	public := []string{"/", "/books", "/books?q=001", "/authors", "/authors?q=001", "/login", "/register"}
+	for token, paths := range map[string][]string{
+		"":        public,
+		librarian: append(public, "/books/new", "/books/1/edit", "/authors/1/edit"),
+	} {
+		for _, path := range paths {
+			want := clock.ReplaceAllString(p.open(token, path).Body.String(), "")
 			req := httptest.NewRequest(http.MethodGet, path, nil)
-			req.Header.Set("HX-Request", htmx)
-			res := p.browse("", req)
-			if got := res.Header().Values("Vary"); !slices.Contains(got, "HX-Request") {
-				t.Errorf("%s with HX-Request %q: Vary = %q, want HX-Request", path, htmx, got)
+			req.Header.Set("HX-Request", "true")
+			res := p.browse(token, req)
+			got := clock.ReplaceAllString(res.Body.String(), "")
+			if res.Code != http.StatusOK || !strings.Contains(got, "<html") || got != want {
+				t.Errorf("%s: htmx gets %d %.200s\nand a browser gets %.200s", path, res.Code, got, want)
 			}
-			if full := strings.Contains(res.Body.String(), "<html"); full != (htmx == "") {
-				t.Errorf("%s with HX-Request %q: a full page is %v", path, htmx, full)
+			address, _, _ := strings.Cut(path, "?")
+			if token == "" && (strings.Count(got, "nav-link active") != 1 || !strings.Contains(got, `<a href="`+address+`" class="nav-link active">`)) {
+				t.Errorf("%s: the navigation must mark this page and no other: %.1500s", path, got)
+			}
+			if vary := res.Header().Values("Vary"); slices.Contains(vary, "HX-Request") {
+				t.Errorf("%s: Vary = %q, but the answer is the same for all", path, vary)
 			}
 		}
 	}
@@ -572,6 +670,7 @@ func TestSavingOpensThePageWithTheRow(t *testing.T) {
 // The change is stored when the server asks for the place of the row. An error page at
 // that point would make the user save it again.
 func TestSavingSucceedsWithoutAPosition(t *testing.T) {
+	log := requestLog(t)
 	p, librarian := newLibrary(t, 1)
 	err := p.db.Callback().Query().After("gorm:query").Register("test:lose_position", func(db *gorm.DB) {
 		if strings.Contains(db.Statement.SQL.String(), "id <=") {
@@ -588,5 +687,8 @@ func TestSavingSucceedsWithoutAPosition(t *testing.T) {
 		if res.Code != http.StatusSeeOther || res.Header().Get("Location") != want {
 			t.Errorf("got %d to %q, want 303 to %s", res.Code, res.Header().Get("Location"), want)
 		}
+	}
+	if strings.Count(log.String(), "connection lost") != 2 {
+		t.Errorf("the request log does not say why the first page opened: %s", log.String())
 	}
 }

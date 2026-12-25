@@ -25,8 +25,7 @@ type Config struct {
 	// DBLogLevel is one of silent, error, warn, info. Info logs every SQL query,
 	// which the theme 8 check relies on to count SELECTs.
 	DBLogLevel string
-	// JWTSecret signs API tokens and browser sessions. It is required and only
-	// validated here: package auth reads JWT_SECRET itself.
+	// JWTSecret signs API tokens and browser sessions. It has no default value.
 	JWTSecret string
 	GinMode   string
 	// AdminEmail names the account that becomes admin at startup. AdminPassword creates

@@ -14,7 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"libratrack/internal/apierror"
-	"libratrack/internal/ratelimit"
+	"libratrack/internal/auth"
 	"libratrack/internal/repository"
 )
 
@@ -26,9 +26,8 @@ const (
 // API serves /api/v1 of the server: one method for each route. Package app has the routes
 // and the roles that may use them.
 type API struct {
-	Store         *repository.Store
-	Logins        *ratelimit.LoginLimiter
-	Registrations *ratelimit.RegistrationLimiter
+	Store *repository.Store
+	Auth  *auth.Service
 }
 
 // pathID, decode and pagination each read one part of the request. When it is wrong, they

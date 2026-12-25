@@ -12,8 +12,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"libratrack/internal/auth"
 	"libratrack/internal/model"
-	"libratrack/internal/ratelimit"
 )
 
 // ids returns the ids in a list as text. An empty list must be [] and not null: a client
@@ -266,11 +266,12 @@ func TestAPIAccounts(t *testing.T) {
 			t.Errorf("%s: got %d %s, want %d with %s and no password", tt.path, res.Code, body, tt.status, want)
 		}
 	}
-	p.refuses("", 422, "duplicate_email", request{"POST", "/auth/register", credentials("New@Example.com", "new-password-1"), "email"})
-	p.refuses("", 422, "validation_error",
-		request{"POST", "/auth/register", credentials("not-an-email", "new-password-1"), "email"},
-		request{"POST", "/auth/register", credentials("short@example.com", "1234567"), "password"},
-		request{"POST", "/auth/register", "email=a@example.com", "body"})
+	var signedIn struct{ Token string }
+	p.want(200, "", "POST", "/auth/login", credentials("new@example.com", "new-password-1"), &signedIn)
+	if got := lifetime(t, signedIn.Token); got != 24*time.Hour {
+		t.Errorf("the token is valid for %v, want 24 hours", got)
+	}
+	p.refuses("", 422, "validation_error", request{"POST", "/auth/register", "email=a@example.com", "body"}) // TestRegisterShowsFormErrors has the others
 	p.refuses(admin, 422, "validation_error", request{"PUT", role(adminID), `{"role":"boss"}`, "role"}, request{"PUT", role(adminID), `{}`, "role"})
 }
 
@@ -283,7 +284,7 @@ func TestAPISignInIsLimited(t *testing.T) {
 		credentials("nobody@example.com", password), credentials("not-an-email", password),
 		credentials("bob@example.com", "wrong password"), `{"email":"bob@example.com"}`, "email=bob@example.com",
 	} {
-		const want = `{"error":{"code":"unauthorized","message":"invalid credentials"}}`
+		const want = `{"error":{"code":"unauthorized","message":"invalid email or password"}}`
 		if res := p.send("", "POST", "/api/v1/auth/login", body); res.Code != 401 || res.Body.String() != want {
 			t.Errorf("%s: got %d %s, want 401 %s", body, res.Code, res.Body.String(), want)
 		}
@@ -294,39 +295,44 @@ func TestAPISignInIsLimited(t *testing.T) {
 			p.want(401, "", "POST", "/auth/login", credentials("ann@example.com", "wrong password"), nil)
 		}
 	}
-	guess(ratelimit.LoginFailuresPerAccount - 1)
+	guess(auth.SignInFailuresPerAccount - 1)
 	p.want(200, "", "POST", "/auth/login", credentials("ann@example.com", password), nil) // the count starts again
-	guess(ratelimit.LoginFailuresPerAccount - 1)
+	guess(auth.SignInFailuresPerAccount - 1)
 	session(t, p.submit("", "/login", loginForm("ann@example.com", password, "")), "/books") // and after the form too
-	guess(ratelimit.LoginFailuresPerAccount)
+	guess(auth.SignInFailuresPerAccount - 1)
+	p.want(401, "", "POST", "/auth/login", `{"email":"ann@example.com"}`, nil) // a sign-in without a password counts too
 	// Now the server does not check even the right password.
-	p.refuses("", 429, "too_many_requests", request{"POST", "/auth/login", credentials("ann@example.com", password), "retry in"})
+	p.refuses("", 429, "too_many_requests", request{"POST", "/auth/login", credentials("ann@example.com", password), "too many sign-in attempts from your network. try again in 15 min"})
 	wait := p.send("", "POST", "/api/v1/auth/login", credentials("ann@example.com", password)).Header().Get("Retry-After")
-	if seconds, err := strconv.Atoi(wait); err != nil || seconds <= 0 {
-		t.Errorf("Retry-After = %q, want a number of seconds", wait)
+	if seconds, err := strconv.Atoi(wait); err != nil || seconds <= 14*60 || seconds > 15*60 {
+		t.Errorf("Retry-After = %q, want the seconds of about 15 minutes", wait)
 	}
 	p.want(200, "", "POST", "/auth/login", credentials("bob@example.com", password), nil)
 }
 
 // A taken email counts: it costs a hash and tells that the account exists. A typo does
-// not, so a visitor can correct it.
+// not, so a visitor can correct it, also when the limit is used up.
 func TestAPIRegistrationIsLimited(t *testing.T) {
 	p := newProduct(t)
 	p.account("ann@example.com", model.RoleReader)
-	for range ratelimit.RegistrationsPerIP {
-		p.want(422, "", "POST", "/auth/register", credentials("not-an-email", password), nil)
-		p.want(422, "", "POST", "/auth/register", credentials("typo@example.com", "short"), nil)
+	typos := []request{
+		{"POST", "/auth/register", credentials("not-an-email", password), "email"},
+		{"POST", "/auth/register", credentials("typo@example.com", "short"), "password"},
 	}
-	taken := together(ratelimit.RegistrationsPerIP, func(i int) *httptest.ResponseRecorder {
+	for range auth.RegistrationsPerAddress {
+		p.refuses("", 422, "validation_error", typos...)
+	}
+	taken := together(auth.RegistrationsPerAddress, func(i int) *httptest.ResponseRecorder {
 		if i%2 == 0 {
 			return p.submit("", "/register", registrationForm("ann@example.com", password, password, ""))
 		}
 		return p.send("", "POST", "/api/v1/auth/register", credentials("ann@example.com", password))
 	})
-	if taken[409]+taken[422] != ratelimit.RegistrationsPerIP {
-		t.Fatalf("status codes %v, want 409 from the form and 422 from the API for every taken email", taken)
+	if taken[409] != auth.RegistrationsPerAddress {
+		t.Fatalf("status codes %v, want 409 for every taken email", taken)
 	}
-	p.refuses("", 429, "too_many_requests", request{"POST", "/auth/register", credentials("new@example.com", password), "retry in"})
+	p.refuses("", 429, "too_many_requests", request{"POST", "/auth/register", credentials("new@example.com", password), "too many registration attempts from your network. try again in 60 min"})
+	p.refuses("", 422, "validation_error", typos...)
 	p.want(401, "", "POST", "/auth/login", credentials("new@example.com", password), nil) // there is no such account
 }
 
@@ -364,7 +370,7 @@ func TestAPIHidesDatabaseErrors(t *testing.T) {
 
 	// Such a failure says nothing about the password, so it must not lock the account.
 	run("ALTER TABLE users RENAME TO moved")
-	for range 2 * ratelimit.LoginFailuresPerAccount {
+	for range 2 * auth.SignInFailuresPerAccount {
 		fails("", "POST", "/api/v1/auth/login", credentials("librarian@example.com", password))
 	}
 	fails("", "POST", "/api/v1/auth/register", credentials("new@example.com", password))

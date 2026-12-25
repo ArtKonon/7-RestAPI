@@ -22,6 +22,9 @@ var ErrInvalidReference = errors.New("invalid reference")
 // ErrInvalidValue means that a value breaks a rule of its field.
 var ErrInvalidValue = errors.New("invalid value")
 
+// ErrEmailTaken is the ErrConflict of a registration: another account has the email.
+var ErrEmailTaken error = clientError{ErrConflict, "an account with this email already exists"}
+
 // clientError is an error of one of these kinds with the text for the client.
 type clientError struct {
 	kind error
@@ -50,7 +53,7 @@ var rules = map[string]error{
 	"categories_name_key":      clientError{ErrConflict, "a category with this name already exists"},
 	"uq_categories_name_lower": clientError{ErrConflict, "a category with this name already exists"},
 	"copies_inventory_no_key":  clientError{ErrConflict, "a copy with this inventory number already exists"},
-	"users_email_key":          clientError{ErrConflict, "email already registered"},
+	"users_email_key":          ErrEmailTaken,
 	"uq_loans_active_copy":     errCopyUnavailable,
 	"trg_loans_keep_active":    clientError{ErrConflict, "a copy of this book is on loan. Take it back before you delete the book"},
 

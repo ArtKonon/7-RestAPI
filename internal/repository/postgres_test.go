@@ -447,7 +447,7 @@ func TestErrorsForTheClient(t *testing.T) {
 		{"categories_name_key", errorOf(store.CreateCategory(ctx, model.Category{Name: "Repo Test"})), conflict, nameTaken},
 		{"uq_categories_name_lower", errorOf(store.CreateCategory(ctx, model.Category{Name: "repo TEST"})), conflict, nameTaken},
 		{"copies_inventory_no_key", errorOf(store.CreateCopy(ctx, model.Copy{BookID: other.ID, InventoryNo: "LENT"})), conflict, "a copy with this inventory number already exists"},
-		{"users_email_key", errorOf(store.CreateUser(ctx, model.User{Email: reader.Email})), conflict, "email already registered"},
+		{"users_email_key", errorOf(store.CreateUser(ctx, model.User{Email: reader.Email})), conflict, "an account with this email already exists"},
 		{"uq_loans_active_copy", errorOf(store.CreateLoan(ctx, lent.ID, admin.ID, tomorrow)), conflict, notForLoan},
 		{"lost copy", errorOf(store.CreateLoan(ctx, lost.ID, reader.ID, tomorrow)), conflict, notForLoan},
 		{"second return", errorOf(store.ReturnLoan(ctx, returned.ID)), conflict, "loan was already returned"},

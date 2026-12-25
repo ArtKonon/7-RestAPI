@@ -92,7 +92,7 @@ docker compose up -d --no-build
 | `MIGRATIONS_PATH` | `migrations` | Directory with the SQL migrations. |
 | `JWT_SECRET` | none, **required** | Signs API tokens and web sessions. At least 32 bytes: `openssl rand -hex 32`. |
 | `ADMIN_EMAIL` | empty | This account becomes `admin` at startup. Without `ADMIN_PASSWORD` it must exist, and the log names it: check that it is yours. |
-| `ADMIN_PASSWORD` | empty | With `ADMIN_EMAIL`: creates the account if it does not exist (8 to 72 bytes). An existing account becomes admin only if this is its password; otherwise the server does not start. A new value does not change the password of the account: the server logs a warning. |
+| `ADMIN_PASSWORD` | empty | With `ADMIN_EMAIL`: creates the account if it does not exist (at least 8 characters, at most 72 bytes). An existing account becomes admin only if this is its password; otherwise the server does not start. A new value does not change the password of the account: the server logs a warning. |
 | `TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDRs of reverse proxies that may set `X-Forwarded-For`. Empty: the peer address is the client address. |
 | `DB_LOG_LEVEL` | `info` | `silent`, `error`, `warn` or `info`; `info` logs every SQL query, without the values in it. |
 | `GIN_MODE` | `release` | `debug`, `test` or `release`. |
@@ -189,7 +189,7 @@ TEST_DATABASE_URL='postgres://libratrack:libratrack@localhost:5432/libratrack_te
   go test -race ./...
 ```
 
-- **Templates.** Edit `web/templates/**/*.templ`, then regenerate the committed
+- **Templates.** Edit `web/templates/*.templ`, then regenerate the committed
   `*_templ.go` files:
   `go install github.com/a-h/templ/cmd/templ@v0.3.1118 && templ generate -path web/templates`.
 - **Migrations.** Add a new numbered pair `migrations/00000N_name.up.sql` and
@@ -211,13 +211,13 @@ cmd/api/              entry point: config, migrations, admin account, graceful s
 internal/app/         routers: NewRouterWithDB (product) and NewRouter (course contract)
 internal/handler/     JSON API handlers; handler/web serves the HTML pages
 internal/repository/  the PostgreSQL store (GORM), its errors and the migration runner
-internal/auth/        bcrypt passwords, JWT, sign-in and registration
+internal/auth/        sign-in, registration and their limits; bcrypt passwords, JWT
 internal/middleware/  logging, panic recovery, CORS, JWT authentication, roles
-internal/ratelimit/   limits for failed sign-ins and for registrations
+internal/ratelimit/   counts attempts in a time window; it knows nothing about sign-in
 internal/validate/    limits of texts: length and characters
 internal/config/      settings from the environment
 internal/model/       data types and the rules of their fields
-internal/apierror/    the JSON error envelope and the status of a store error
+internal/apierror/    the answer to each error, for the API and the pages; the JSON envelope
 internal/testdb/      PostgreSQL for tests: a transaction or a schema for each test
 web/                  templ templates and static files (htmx, CSS, form messages)
 swagger/              OpenAPI specification and Swagger UI
@@ -251,8 +251,8 @@ model (`category_id`, `author_ids`) on PostgreSQL.
 - **Roles come from the database.** The web UI keeps a signed JWT in an HttpOnly,
   SameSite=Lax cookie for 12 hours; the API uses the same kind of token as a bearer
   token for 24 hours. Both read the account on every request (one query by primary
-  key), so a role change or a removed account takes effect at once. The role inside
-  the token is only information for the client.
+  key), so a role change or a removed account takes effect at once. The token holds the
+  user id and no role.
 - **CSRF.** Web forms are checked with Go's `http.CrossOriginProtection`, which uses
   the `Sec-Fetch-Site` and `Origin` headers, so the forms need no tokens. The JSON API
   uses bearer tokens and is not affected.
@@ -265,6 +265,9 @@ model (`category_id`, `author_ids`) on PostgreSQL.
   get around the limit. If more than 100 people sign in from one address at the same
   moment, the others get `Retry-After: 1`. An IPv6 client can change its address inside
   its /64 network, so the network counts as one address.
+- **One sign-in service.** `auth.Service` checks the limits, the passwords and the tokens.
+  The API and the pages only translate its errors into answers. So neither of them can
+  forget a limit, and both show the same texts.
 - **Admin account.** Registration is public and does not confirm the email, so a
   stranger can own the account of `ADMIN_EMAIL` before it is set. Therefore the server
   gives such an account the admin role only if `ADMIN_PASSWORD` is its password. Without
@@ -278,9 +281,10 @@ model (`category_id`, `author_ids`) on PostgreSQL.
 - **Lists in the web UI.** After a save the list opens on the page that shows the
   changed row. An author has an address with an id, because two authors can have the
   same name. The live search replaces only the results, so the text in the field stays
-  while an answer is on its way. htmx gets a part of the page from the address of the
-  full page; every HTML answer has `Vary: HX-Request`, otherwise the Back button could
-  show that part as the page.
+  while an answer is on its way. The server always sends the whole page, and htmx takes
+  the block with the results out of it (`hx-select`). So an address has one answer, and
+  the Back button cannot show a part of a page. The price is about 1.5 KB more in each
+  search answer: the head, the navigation and the search form.
 - **Client address.** Gin trusts every proxy by default; LibraTrack trusts none unless
   `TRUSTED_PROXIES` names them, so a client cannot fake `X-Forwarded-For` to get
   around the limit or to write a false address to the log.
@@ -295,6 +299,9 @@ model (`category_id`, `author_ids`) on PostgreSQL.
   lengths, ranges. The database keeps the other rules: allowed statuses and roles, unique
   values, references, one active loan for a copy. The API and the pages use the same store,
   so they follow the same rules and show the same texts.
+- **Checks in middleware.** The pages and the API use gin handlers. The cross-site check,
+  the size limit of a form, the session and the role check are middleware of a group of
+  routes, so a new page gets them from its group.
 - **Schema only through migrations.** There is no ORM auto-migration; the database tests
   apply the same SQL migrations as the server.
 - **Deleting a book.** While a copy is on loan, the delete gives `409`: the loan is the
@@ -306,8 +313,10 @@ model (`category_id`, `author_ids`) on PostgreSQL.
   image holds only the binary and `migrations/`.
 - **Errors.** An error that a client can cause gives `404`, `409` or `422` with a text for
   the client, for example "a book with this ISBN already exists". Each database rule that
-  a client can break has its text in `internal/repository/errors.go`. Any other error, and
-  a panic, gives a generic `500`; the details go only to the log.
+  a client can break has its text in `internal/repository/errors.go`. One table in
+  `internal/apierror` gives the status of each error, for the API and for the pages. Any
+  other error, and a panic, gives a generic `500`; the details go only to the log. A form
+  that could not be saved comes back with the typed values.
 - **Personal data in logs.** The SQL log holds no values, because they include emails and
   password hashes. The request log leaves out the query string: it holds searches and,
   for the loan list, the email of a reader. A panic is logged without the request,

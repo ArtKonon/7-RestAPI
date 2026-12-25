@@ -54,7 +54,7 @@ func (a *API) CreateLoan(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		fail(c, err)
+		apierror.Fail(c, err)
 		return
 	}
 	dueAt := time.Now().Add(time.Duration(req.DueDays) * 24 * time.Hour)

@@ -9,7 +9,6 @@
   --danger: #dc2626;
   --danger-soft: #fee2e2;
   --success: #157347;
-  --success-soft: #dcfce7;
 }
 
 * {
@@ -43,7 +42,7 @@ main.container {
   gap: 12px;
 }
 
-h1, h2, h3, p {
+h2 {
   margin-top: 0;
 }
 
@@ -56,10 +55,6 @@ p {
   margin: 0;
   color: var(--muted);
   line-height: 1.6;
-}
-
-code {
-  font-family: "SFMono-Regular", Consolas, monospace;
 }
 
 .button {
@@ -122,10 +117,7 @@ code {
 .search-form input,
 .book-form input,
 .book-form select,
-.book-form textarea,
-.wishlist-form input,
-.form-card input,
-.form-card textarea {
+.book-form textarea {
   width: 100%;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -139,10 +131,7 @@ code {
 }
 
 .book-table,
-.book-form,
-.card,
-.form-card,
-.wishlist-form {
+.book-form {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -196,18 +185,6 @@ code {
   flex-wrap: wrap;
 }
 
-.warning-text {
-  color: var(--muted);
-  font-weight: 600;
-}
-
-.bio-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
 .empty-state,
 .alert {
   border-radius: 12px;
@@ -243,10 +220,7 @@ code {
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
 }
 
-.book-form,
-.card,
-.form-card,
-.wishlist-form {
+.book-form {
   padding: 1.25rem;
 }
 
@@ -330,10 +304,6 @@ code {
   color: var(--primary);
 }
 
-.hero {
-  margin-bottom: 20px;
-}
-
 .eyebrow {
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -351,8 +321,7 @@ code {
 }
 
 .feature-list,
-.book-list,
-.wishlist-list {
+.book-list {
   margin: 0;
   padding-left: 1.2rem;
   color: var(--muted);
@@ -397,7 +366,6 @@ code {
 
 .process-item p {
   margin-top: 4px;
-  color: var(--muted);
 }
 
 .step-index {
@@ -410,16 +378,6 @@ code {
   background: var(--primary-soft);
   color: var(--primary);
   font-weight: 700;
-}
-
-.clock-box {
-  margin-top: 12px;
-  background: #f8fafc;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  padding: 0.9rem 1rem;
-  font-weight: 600;
-  color: var(--text);
 }
 
 .page-header {
@@ -492,69 +450,6 @@ code {
   padding: 22px;
 }
 
-.author-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 20px;
-}
-
-.author-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.bio {
-  color: var(--muted);
-  margin-bottom: 0;
-}
-
-.inline-form {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin-top: 12px;
-}
-
-.wishlist-list {
-  list-style: none;
-  padding: 0;
-  display: grid;
-  gap: 12px;
-}
-
-.wishlist-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.8rem 1rem;
-}
-
-.read-toggle {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 1;
-  color: var(--text);
-}
-
-.read-toggle input {
-  accent-color: var(--success);
-}
-
-.read-toggle span {
-  text-decoration: none;
-}
-
-.read-toggle input:checked + span {
-  text-decoration: line-through;
-  color: var(--muted);
-}
-
 .welcome-text {
   margin-top: 16px;
   color: var(--success);
@@ -565,15 +460,5 @@ code {
   .topbar {
     flex-direction: column;
     align-items: flex-start;
-  }
-
-  .actions {
-    flex-wrap: wrap;
-  }
-
-  .inline-form,
-  .wishlist-item {
-    flex-direction: column;
-    align-items: stretch;
   }
 }

@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -89,4 +90,12 @@ func (b Book) AuthorNames() string {
 		}
 	}
 	return strings.Join(names, ", ")
+}
+
+// PriceText returns the price as "39.50", or "" when there is none.
+func (b Book) PriceText() string {
+	if b.Price == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*b.Price, 'f', 2, 64)
 }

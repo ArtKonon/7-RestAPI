@@ -10,7 +10,7 @@ import (
 )
 
 // CreateUser stores an account. The email must be in lower case; a used one gives
-// ErrConflict.
+// ErrEmailTaken.
 func (s *Store) CreateUser(ctx context.Context, user model.User) (model.User, error) {
 	err := s.db.WithContext(ctx).Create(&user).Error
 	return user, translate(err)

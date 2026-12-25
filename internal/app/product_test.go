@@ -32,17 +32,19 @@ type product struct {
 	router http.Handler
 }
 
+// jwtSecret signs the tokens of the server in the tests.
+const jwtSecret = "app-test-secret-0123456789abcdef"
+
 func newProduct(t *testing.T) product {
 	t.Helper()
 	db := testdb.Schema(t)
-	t.Setenv("JWT_SECRET", "app-test-secret-0123456789abcdef")
-	return product{t: t, db: db, router: app.NewRouterWithDB(db, config.Config{})}
+	return product{t: t, db: db, router: app.NewRouterWithDB(db, config.Config{JWTSecret: jwtSecret})}
 }
 
 // newProductWithoutDB is for requests that do not reach the database: the router only
 // stores the pointer. These tests also run without TEST_DATABASE_URL.
 func newProductWithoutDB(t *testing.T) product {
-	return product{t: t, router: app.NewRouterWithDB(&gorm.DB{}, config.Config{})}
+	return product{t: t, router: app.NewRouterWithDB(&gorm.DB{}, config.Config{JWTSecret: jwtSecret})}
 }
 
 // newEmptyProduct is newProduct without the demo data. The ids start at 1.
@@ -72,11 +74,17 @@ func (p product) account(email, role string) (int, string) {
 	if err != nil {
 		p.t.Fatalf("create %s: %v", email, err)
 	}
-	token, err := auth.GenerateToken(user.ID, user.Role, time.Hour)
+	return user.ID, newToken(p.t, jwtSecret, user.ID)
+}
+
+// newToken returns a token as the server with this secret issues it.
+func newToken(t *testing.T, secret string, userID int) string {
+	t.Helper()
+	token, err := auth.NewService(repository.NewStore(nil), secret).Token(model.User{ID: userID}, time.Hour)
 	if err != nil {
-		p.t.Fatalf("token for %s: %v", email, err)
+		t.Fatalf("token for the user %d: %v", userID, err)
 	}
-	return user.ID, token
+	return token
 }
 
 // addBook stores a book of the category Fiction and returns its id. The title is the

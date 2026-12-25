@@ -155,7 +155,7 @@ func (a *API) DeleteBook(c *gin.Context) {
 		return
 	}
 	if err := a.Store.DeleteBook(c.Request.Context(), id); err != nil {
-		fail(c, err)
+		apierror.Fail(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)

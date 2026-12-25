@@ -19,35 +19,39 @@ import (
 
 func TestAuthMiddleware(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	db := testdb.Schema(t)
 	store := repository.NewStore(db)
-	account := func(email, role string) int {
+	service := auth.NewService(store, "middleware-test-secret-0123456789abcdef")
+	account := func(email, role string) model.User {
 		t.Helper()
 		user, err := store.CreateUser(t.Context(), model.User{Email: email, Role: role})
 		if err != nil {
 			t.Fatalf("create %s: %v", email, err)
 		}
-		return user.ID
+		return user
 	}
-	token := func(userID int, role string, ttl time.Duration) string {
+	token := func(user model.User, ttl time.Duration) string {
 		t.Helper()
-		value, err := auth.GenerateToken(userID, role, ttl)
+		value, err := service.Token(user, ttl)
 		if err != nil {
-			t.Fatalf("generate token: %v", err)
+			t.Fatalf("make a token: %v", err)
 		}
 		return value
 	}
-	ann, bob := account("ann@example.com", model.RoleLibrarian), account("bob@example.com", model.RoleReader)
-	valid := token(ann, "librarian", time.Hour)
-	expired := token(ann, "librarian", time.Nanosecond)
-	// The token still says admin, but an admin has made the account a reader since.
-	demoted := token(bob, "admin", time.Hour)
-	removed := token(bob+1000, "librarian", time.Hour)
-	time.Sleep(time.Millisecond)
+	ann, bob := account("ann@example.com", model.RoleLibrarian), account("bob@example.com", model.RoleLibrarian)
+	valid := token(ann, time.Hour)
+	expired := token(ann, -time.Minute)
+	removed := token(model.User{ID: bob.ID + 1000}, time.Hour)
+	demoted := token(bob, time.Hour)
+	if err := db.Exec("UPDATE users SET role = 'reader' WHERE id = ?", bob.ID).Error; err != nil {
+		t.Fatalf("make bob a reader: %v", err)
+	}
+
+	// The user id of ann with the signature of the token of bob.
+	tampered := valid[:strings.LastIndex(valid, ".")] + demoted[strings.LastIndex(demoted, "."):]
 
 	router := gin.New()
-	router.GET("/me", middleware.AuthMiddleware(store), func(c *gin.Context) {
+	router.GET("/me", middleware.AuthMiddleware(service), func(c *gin.Context) {
 		c.String(http.StatusOK, "%d %s", c.GetInt(middleware.ContextUserID), c.GetString(middleware.ContextRole))
 	})
 	send := func(header string) (int, string) {
@@ -60,7 +64,7 @@ func TestAuthMiddleware(t *testing.T) {
 		return res.Code, res.Body.String()
 	}
 
-	librarian := fmt.Sprintf("%d librarian", ann)
+	librarian := fmt.Sprintf("%d librarian", ann.ID)
 	tests := []struct {
 		name   string
 		header string
@@ -70,12 +74,12 @@ func TestAuthMiddleware(t *testing.T) {
 		{name: "other scheme", header: "Basic " + valid},
 		{name: "scheme without token", header: "Bearer "},
 		{name: "token without scheme", header: valid},
-		{name: "tampered token", header: "Bearer " + valid[:len(valid)-2] + "xx"},
+		{name: "tampered token", header: "Bearer " + tampered},
 		{name: "expired token", header: "Bearer " + expired},
 		{name: "removed account", header: "Bearer " + removed},
 		{name: "valid token", header: "Bearer " + valid, want: librarian},
 		{name: "scheme is case-insensitive", header: "bearer " + valid, want: librarian},
-		{name: "role comes from the database", header: "Bearer " + demoted, want: fmt.Sprintf("%d reader", bob)},
+		{name: "role comes from the database", header: "Bearer " + demoted, want: fmt.Sprintf("%d reader", bob.ID)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

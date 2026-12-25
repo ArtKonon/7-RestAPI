@@ -10,9 +10,10 @@ import (
 	"testing"
 	"time"
 
+	jwt "github.com/golang-jwt/jwt/v5"
+
 	"libratrack/internal/auth"
 	"libratrack/internal/model"
-	"libratrack/internal/ratelimit"
 )
 
 func loginForm(email, password, next string) url.Values {
@@ -36,10 +37,20 @@ func session(t *testing.T, res *httptest.ResponseRecorder, next string) string {
 	if cookie.Name != sessionCookie || cookie.Path != "/" || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge != 12*60*60 {
 		t.Fatalf("the session cookie must be HttpOnly, SameSite=Lax and hold for every page for 12 hours: %+v", cookie)
 	}
-	if claims, err := auth.ParseToken(cookie.Value); err != nil || claims.ExpiresAt.Sub(claims.IssuedAt.Time) != 12*time.Hour {
-		t.Fatalf("the token must expire with the cookie, got %+v, %v", claims, err)
+	if got := lifetime(t, cookie.Value); got != 12*time.Hour {
+		t.Fatalf("the token must expire with the cookie, but it is valid for %v", got)
 	}
 	return cookie.Value
+}
+
+// lifetime tells how long a new token is valid.
+func lifetime(t *testing.T, token string) time.Duration {
+	t.Helper()
+	var claims jwt.RegisteredClaims
+	if _, err := jwt.ParseWithClaims(token, &claims, func(*jwt.Token) (any, error) { return []byte(jwtSecret), nil }); err != nil {
+		t.Fatalf("read the token: %v", err)
+	}
+	return claims.ExpiresAt.Sub(claims.IssuedAt.Time)
 }
 
 func TestLoginStartsSessionAndRedirects(t *testing.T) {
@@ -47,13 +58,15 @@ func TestLoginStartsSessionAndRedirects(t *testing.T) {
 	p.account("librarian@example.com", model.RoleLibrarian)
 
 	var token string
-	for range ratelimit.LoginFailuresPerAccount + 1 { // only failures count
+	for range auth.SignInFailuresPerAccount + 1 { // only failures count
 		token = session(t, p.submit("", "/login", loginForm("  Librarian@Example.com ", password, "/books/new")), "/books/new")
 	}
 
-	page := p.open(token, "/books").Body.String()
-	if !strings.Contains(page, "librarian@example.com (librarian)") || !strings.Contains(page, `method="post" action="/logout"`) {
-		t.Fatalf("want the signed-in user and a sign-out button: %s", page)
+	for _, path := range []string{"/", "/books"} {
+		page := p.open(token, path).Body.String()
+		if !strings.Contains(page, "librarian@example.com (librarian)") || !strings.Contains(page, `method="post" action="/logout"`) {
+			t.Errorf("%s: want the signed-in user and a sign-out button: %s", path, page)
+		}
 	}
 }
 
@@ -93,6 +106,8 @@ func TestLoginRejectsBadCredentialsTheSameWay(t *testing.T) {
 	}
 }
 
+// The API refuses the same registrations with the same texts. The form makes a sentence of
+// the text, and only the form asks for the password twice.
 func TestRegisterShowsFormErrors(t *testing.T) {
 	p := newProduct(t)
 	p.account("librarian@example.com", model.RoleLibrarian)
@@ -101,13 +116,14 @@ func TestRegisterShowsFormErrors(t *testing.T) {
 		name    string
 		form    url.Values
 		status  int
+		code    string // of the API
 		message string
 	}{
-		{"passwords differ", registrationForm("new@example.com", password, "another password", ""), 422, "The passwords do not match."},
-		{"malformed email", registrationForm("not-an-email", password, password, ""), 422, "Enter a valid email address"},
-		{"short password", registrationForm("new@example.com", "short-1", "short-1", ""), 422, "Use a password of at least 8 characters."},
-		{"password over 72 bytes", registrationForm("new@example.com", tooLong, tooLong, ""), 422, "This password is too long."},
-		{"taken email", registrationForm("Librarian@Example.com", password, password, ""), 409, "An account with this email already exists."},
+		{"passwords differ", registrationForm("new@example.com", password, "another password", ""), 422, "", "The passwords do not match."},
+		{"malformed email", registrationForm("not-an-email", password, password, ""), 422, "validation_error", "Enter a valid email address, for example name@example.com."},
+		{"short password", registrationForm("new@example.com", "short-1", "short-1", ""), 422, "validation_error", "Use a password of at least 8 characters."},
+		{"password over 72 bytes", registrationForm("new@example.com", tooLong, tooLong, ""), 422, "validation_error", "This password is too long. Use at most 72 bytes; a letter outside the English alphabet takes 2 to 4."},
+		{"taken email", registrationForm("Librarian@Example.com", password, password, ""), 409, "duplicate_email", "An account with this email already exists."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -124,6 +140,15 @@ func TestRegisterShowsFormErrors(t *testing.T) {
 			}
 			if !strings.Contains(body, `value="`+tt.form.Get("email")+`"`) || strings.Contains(body, tt.form.Get("password")) {
 				t.Fatalf("the form must keep the email and drop the passwords: %s", body)
+			}
+
+			if tt.code == "" {
+				return
+			}
+			res = p.send("", "POST", "/api/v1/auth/register", credentials(tt.form.Get("email"), tt.form.Get("password")))
+			text := strings.ToLower(tt.message[:1]) + strings.TrimSuffix(tt.message[1:], ".")
+			if want := `{"error":{"code":"` + tt.code + `","message":"` + text + `"}}`; res.Code != tt.status || res.Body.String() != want {
+				t.Fatalf("the API: got %d %s, want %d %s", res.Code, res.Body.String(), tt.status, want)
 			}
 		})
 	}
@@ -167,12 +192,15 @@ func TestSignInNeverRedirectsToAnotherSite(t *testing.T) {
 	}
 }
 
+// Signing out must work also when the database is down: the user may leave the computer.
+// Here a query for the user of the session would be a 500.
 func TestLogoutClearsSession(t *testing.T) {
 	p := newProductWithoutDB(t)
+	token := newToken(t, jwtSecret, 1)
 	for proto, secure := range map[string]bool{"http": false, "https": true} {
 		req := httptest.NewRequest(http.MethodPost, "/logout", nil)
 		req.Header.Set("X-Forwarded-Proto", proto)
-		res := p.browse("", req)
+		res := p.browse(token, req)
 
 		cookies := res.Result().Cookies()
 		if res.Code != http.StatusSeeOther || res.Header().Get("Location") != "/books" || len(cookies) != 1 {
@@ -213,7 +241,7 @@ func TestLoginLimitHoldsForParallelGuesses(t *testing.T) {
 		}
 		return p.submit("", "/login", loginForm("librarian@example.com", "wrong password", ""))
 	})
-	want := map[int]int{401: ratelimit.LoginFailuresPerAccount, 429: 20 - ratelimit.LoginFailuresPerAccount}
+	want := map[int]int{401: auth.SignInFailuresPerAccount, 429: 20 - auth.SignInFailuresPerAccount}
 	if !maps.Equal(got, want) {
 		t.Fatalf("status codes %v, want %v: the server checked another number of passwords", got, want)
 	}
@@ -224,7 +252,7 @@ func TestLoginLimitHoldsForParallelGuesses(t *testing.T) {
 		if res.Code != http.StatusTooManyRequests || res.Header().Get("Retry-After") == "" || len(res.Result().Cookies()) != 0 {
 			t.Fatalf("status %d, Retry-After %q; want 429 with Retry-After and no session", res.Code, res.Header().Get("Retry-After"))
 		}
-		if !strings.Contains(res.Body.String(), "Too many sign-in attempts from your network.") {
+		if !strings.Contains(res.Body.String(), "Too many sign-in attempts from your network. Try again in 15 min.") {
 			t.Fatalf("the form must say why it refuses: %s", res.Body.String())
 		}
 	}
@@ -232,23 +260,16 @@ func TestLoginLimitHoldsForParallelGuesses(t *testing.T) {
 
 func TestRegisterIsLimitedPerAddress(t *testing.T) {
 	p := newProduct(t)
-	// A typo does not count.
-	for range ratelimit.RegistrationsPerIP {
-		if res := p.submit("", "/register", registrationForm("not-an-email", password, password, "")); res.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("invalid email: status %d, want 422", res.Code)
-		}
-	}
-
 	const extra = 4
-	got := together(ratelimit.RegistrationsPerIP+extra, func(i int) *httptest.ResponseRecorder {
+	got := together(auth.RegistrationsPerAddress+extra, func(i int) *httptest.ResponseRecorder {
 		email := fmt.Sprintf("reader-%d@example.com", i)
 		if i%2 == 0 {
 			return p.send("", "POST", "/api/v1/auth/register", fmt.Sprintf(`{"email":%q,"password":%q}`, email, password))
 		}
 		return p.submit("", "/register", registrationForm(email, password, password, ""))
 	})
-	if created := got[201] + got[303]; created != ratelimit.RegistrationsPerIP || got[429] != extra {
-		t.Fatalf("status codes %v; want %d new accounts and %d refusals", got, ratelimit.RegistrationsPerIP, extra)
+	if created := got[201] + got[303]; created != auth.RegistrationsPerAddress || got[429] != extra {
+		t.Fatalf("status codes %v; want %d new accounts and %d refusals", got, auth.RegistrationsPerAddress, extra)
 	}
 
 	res := p.submit("", "/register", registrationForm("late@example.com", password, password, ""))
@@ -256,33 +277,44 @@ func TestRegisterIsLimitedPerAddress(t *testing.T) {
 	if res.Code != http.StatusTooManyRequests || res.Header().Get("Retry-After") == "" {
 		t.Fatalf("status %d, Retry-After %q; want 429 with Retry-After", res.Code, res.Header().Get("Retry-After"))
 	}
-	if !strings.Contains(body, "Too many registration attempts from your network.") || !strings.Contains(body, `value="late@example.com"`) {
+	if !strings.Contains(body, "Too many registration attempts from your network. Try again in 60 min.") || !strings.Contains(body, `value="late@example.com"`) {
 		t.Fatalf("the form must say why it refuses and keep the email: %s", body)
+	}
+	if res := p.submit("", "/register", registrationForm("not-an-email", password, password, "")); res.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid email: status %d, want 422 also when the limit is used up", res.Code)
 	}
 	if res := p.submit("", "/login", loginForm("late@example.com", password, "")); res.Code != http.StatusUnauthorized {
 		t.Fatalf("sign in after a refused registration: status %d, want 401, because there is no account", res.Code)
 	}
 }
 
-// Without a limit net/http reads a form of up to 10 MB into memory for every request.
+// Without a limit net/http reads a form of up to 10 MB into memory for every request. A
+// refused form must stop there: no page may follow the refusal.
 func TestFormsAreLimitedInSize(t *testing.T) {
-	p, librarian := newLibrary(t, 1)
-	large := url.Values{"email": {strings.Repeat("a", 2<<20)}}
+	p := newProductWithoutDB(t)
+	large := url.Values{"email": {strings.Repeat("a", 1<<20)}}
 	for _, path := range []string{"/login", "/register", "/books", "/books/1", "/authors/1"} {
-		if res := p.submit(librarian, path, large); res.Code != http.StatusRequestEntityTooLarge {
-			t.Errorf("%s: status %d, want 413", path, res.Code)
+		res := p.submit("", path, large)
+		if res.Code != http.StatusRequestEntityTooLarge || res.Body.String() != "The form is too large. Shorten the text and send it again." {
+			t.Errorf("%s: got %d %q, want only the refusal with 413", path, res.Code, res.Body.String())
 		}
+	}
+
+	broken := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("email=%zz"))
+	broken.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if res := p.browse("", broken); res.Code != http.StatusBadRequest || res.Body.String() != "invalid form data" {
+		t.Errorf("a broken form: got %d %q, want only the refusal with 400", res.Code, res.Body.String())
 	}
 }
 
-// TestAccessToEveryRoute checks who may use a page. This test checks what a browser gets.
+// TestAccessToEveryRoute checks who may use a page. This test checks what a browser gets,
+// and that a refused request stops there.
 func TestRequireEditor(t *testing.T) {
 	p, librarian := newLibrary(t, 1)
 	_, reader := p.account("reader@example.com", model.RoleReader)
-	t.Setenv("JWT_SECRET", "another-secret-0123456789abcdef0123456789")
-	_, forged := p.account("second@example.com", model.RoleLibrarian)
-	t.Setenv("JWT_SECRET", "app-test-secret-0123456789abcdef")
-
+	second, _ := p.account("second@example.com", model.RoleLibrarian)
+	forged := newToken(t, "another-secret-0123456789abcdef0123456789", second)
+	removed := newToken(t, jwtSecret, 999999)
 	tests := []struct {
 		name     string
 		token    string
@@ -290,6 +322,7 @@ func TestRequireEditor(t *testing.T) {
 		location string
 	}{
 		{name: "a session with a wrong signature is a visitor", token: forged, status: 303, location: "/login?next=%2Fbooks%2F1%2Fedit"},
+		{name: "a removed account is a visitor", token: removed, status: 303, location: "/login?next=%2Fbooks%2F1%2Fedit"},
 		{name: "a reader is refused", token: reader, status: 403},
 		{name: "a librarian gets the form", token: librarian, status: 200},
 	}
@@ -299,7 +332,30 @@ func TestRequireEditor(t *testing.T) {
 			if res.Code != tt.status || res.Header().Get("Location") != tt.location {
 				t.Fatalf("got %d to %q, want %d to %q", res.Code, res.Header().Get("Location"), tt.status, tt.location)
 			}
+			if page := strings.Contains(res.Body.String(), "<html"); page != (tt.status == 200) {
+				t.Fatalf("the answer %d has a page: %v", res.Code, page)
+			}
 		})
+	}
+
+	before := p.catalog()
+	for token, want := range map[string]string{
+		forged: "", // a redirect
+		reader: "Your account cannot change the catalog. Ask an administrator for the librarian role.",
+	} {
+		for _, res := range []*httptest.ResponseRecorder{
+			p.submit(token, "/books", bookForm("Stolen", "stolen", "Author 001")),
+			p.submit(token, "/books/1", bookForm("Stolen", "stolen", "Author 001")),
+			p.submit(token, "/authors/1", url.Values{"name": {"Stolen"}}),
+			p.browse(token, httptest.NewRequest(http.MethodDelete, "/books/1", nil)),
+		} {
+			if res.Body.String() != want {
+				t.Errorf("a refused change: got %d %q, want only %q", res.Code, res.Body.String(), want)
+			}
+		}
+	}
+	if after := p.catalog(); after != before {
+		t.Errorf("a refused request changed the catalog\nfrom %s\nto   %s", before, after)
 	}
 }
 

@@ -2,176 +2,129 @@ package web
 
 import (
 	"errors"
-	"log"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/gin-gonic/gin"
+
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
-	pages "libratrack/web/templates/pages"
-	"libratrack/web/templates/partials"
+	"libratrack/web/templates"
 )
 
-// ListBooksPage handles GET /books?q=&page=. The search matches title, author and category.
-func (h *Handler) ListBooksPage(w http.ResponseWriter, r *http.Request) {
-	list := parseListRequest(r, "/books")
-	books, err := h.Store.Books(r.Context(), repository.BookFilter{
-		Search: list.query, Offset: list.offset(), Limit: pageSize + 1,
+// BooksPage handles GET /books?q=&page=. The search matches title, author and category.
+func (h *Handler) BooksPage(c *gin.Context) {
+	list := readList(c, "/books")
+	books, err := h.Store.Books(c.Request.Context(), repository.BookFilter{
+		Search: list.Query, Offset: offset(list), Limit: pageSize + 1,
 	})
-	if err != nil {
-		sendError(w, err)
-		return
-	}
-	if len(books) == 0 && list.page > 1 {
-		http.Redirect(w, r, list.address(1), http.StatusSeeOther)
-		return
-	}
-	books, pager := cutPage(books, list)
-	items := make([]partials.BookItem, 0, len(books))
-	for _, book := range books {
-		items = append(items, toBookItem(book))
-	}
-	viewer := h.viewer(r)
-	h.renderPage(w, r, pages.BooksPage(items, viewer, list.query, pager), pages.BooksContent(items, viewer, list.query, pager), http.StatusOK)
+	sendList(c, list, books, err, templates.BooksPage)
 }
 
 // NewBookPage handles GET /books/new.
-func (h *Handler) NewBookPage(w http.ResponseWriter, r *http.Request) {
-	h.renderBookForm(w, r, partials.BookForm{Status: model.BookStatusAvailable}, nil)
+func (h *Handler) NewBookPage(c *gin.Context) {
+	sendBookForm(c, templates.BookForm{Status: model.BookStatusAvailable}, nil)
 }
 
 // CreateBook handles POST /books. A refused form is shown again with the reason.
-func (h *Handler) CreateBook(w http.ResponseWriter, r *http.Request) {
-	if !parseForm(w, r) {
-		return
-	}
-	form := parseBookForm(r)
-	book, err := h.Store.CreateBook(r.Context(), applyBookForm(model.Book{}, form))
+func (h *Handler) CreateBook(c *gin.Context) {
+	form := readBookForm(c)
+	book, err := h.Store.CreateBook(c.Request.Context(), applyBookForm(model.Book{}, form))
 	if err != nil {
-		h.renderBookForm(w, r, form, err)
+		sendBookForm(c, form, err)
 		return
 	}
-	h.redirectToBook(w, r, book.ID)
+	h.openBook(c, book.ID)
 }
 
 // EditBookPage handles GET /books/{id}/edit.
-func (h *Handler) EditBookPage(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	book, err := h.Store.Book(r.Context(), id)
+func (h *Handler) EditBookPage(c *gin.Context) {
+	book, err := h.Store.Book(c.Request.Context(), pathID(c))
 	if err != nil {
-		sendError(w, err)
+		sendError(c, err)
 		return
 	}
-	h.renderBookForm(w, r, partials.BookForm{
-		ID:       id,
+	sendBookForm(c, templates.BookForm{
+		ID:       book.ID,
 		Title:    book.Title,
 		ISBN:     book.ISBN,
-		Author:   authorLines(book),
+		Authors:  authorLines(book),
 		Category: book.Category.Name,
 		Status:   book.Status,
-		Price:    formatPrice(book.Price),
+		Price:    book.PriceText(),
 	}, nil)
 }
 
 // UpdateBook handles POST /books/{id}. Fields the form does not show (published year,
 // description) keep their stored values.
-func (h *Handler) UpdateBook(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok || !parseForm(w, r) {
-		return
+func (h *Handler) UpdateBook(c *gin.Context) {
+	form := readBookForm(c)
+	book, err := h.Store.Book(c.Request.Context(), form.ID)
+	if err == nil {
+		_, err = h.Store.UpdateBook(c.Request.Context(), form.ID, applyBookForm(book, form))
 	}
-	book, err := h.Store.Book(r.Context(), id)
 	if err != nil {
-		sendError(w, err)
+		sendBookForm(c, form, err)
 		return
 	}
-	form := parseBookForm(r)
-	form.ID = id
-	if _, err := h.Store.UpdateBook(r.Context(), id, applyBookForm(book, form)); err != nil {
-		h.renderBookForm(w, r, form, err)
-		return
-	}
-	h.redirectToBook(w, r, id)
+	h.openBook(c, form.ID)
 }
 
-// redirectToBook opens the page of the list that shows a saved book.
-func (h *Handler) redirectToBook(w http.ResponseWriter, r *http.Request, id int) {
-	position, err := h.Store.BookPosition(r.Context(), id)
-	if err != nil {
-		log.Printf("web: position of book %d: %v", id, err) // the book is saved, so open page 1
-	}
-	http.Redirect(w, r, rowAddress("/books", partials.BookRowID(id), position), http.StatusSeeOther)
-}
-
-// DeleteBook handles DELETE /books/{id}. htmx removes the table row on 200.
-func (h *Handler) DeleteBook(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	err := h.Store.DeleteBook(r.Context(), id)
+// DeleteBook handles DELETE /books/{id}. htmx puts the empty answer in the place of the
+// table row.
+func (h *Handler) DeleteBook(c *gin.Context) {
+	err := h.Store.DeleteBook(c.Request.Context(), pathID(c))
 	if errors.Is(err, repository.ErrNotFound) {
 		// The user still sees the row, so "Book not found." would be confusing.
-		http.Error(w, "This book is already deleted. Reload the page.", http.StatusNotFound)
+		c.String(http.StatusNotFound, "This book is already deleted. Reload the page.")
 		return
 	}
 	if err != nil {
-		sendError(w, err)
+		sendError(c, err)
 		return
 	}
-	if isHTMX(r) {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-	http.Redirect(w, r, "/books", http.StatusSeeOther)
+	c.Status(http.StatusOK)
 }
 
-// renderBookForm shows the form of a stored book, or of a new one when the form has no
-// id. err is the reason why the store refused the form, or nil before the first submit.
-func (h *Handler) renderBookForm(w http.ResponseWriter, r *http.Request, form partials.BookForm, err error) {
-	message, status := explain(err)
-	if status == http.StatusInternalServerError {
-		http.Error(w, message, status)
-		return
-	}
-	form.Error = message
-	title := "Create book"
-	form.Action = "/books"
-	if form.ID > 0 {
-		title, form.Action = "Edit book", "/books/"+strconv.Itoa(form.ID)
-	}
-	viewer := h.viewer(r)
-	h.renderPage(w, r, pages.BookFormPage(form, title, viewer), pages.BookFormContent(form, title, viewer), status)
+// openBook opens the page of the list that shows a saved book.
+func (h *Handler) openBook(c *gin.Context, id int) {
+	position, err := h.Store.BookPosition(c.Request.Context(), id)
+	openRow(c, "/books", templates.BookRowID(id), position, err)
 }
 
-// parseBookForm reads the submitted form as the user typed it; the store checks the values.
-func parseBookForm(r *http.Request) partials.BookForm {
-	return partials.BookForm{
-		Title:    r.FormValue("title"),
-		ISBN:     r.FormValue("isbn"),
-		Author:   strings.ReplaceAll(r.FormValue("author"), "\r\n", "\n"), // browsers send CRLF
-		Category: r.FormValue("category"),
-		Status:   r.FormValue("status"),
-		Price:    r.FormValue("price"),
+// sendBookForm shows the form. err is the reason why it was not saved, or nil before the
+// first submit.
+func sendBookForm(c *gin.Context, form templates.BookForm, err error) {
+	problem, status := explain(c, err)
+	render(c, status, templates.BookFormPage(form, problem, viewer(c)))
+}
+
+// readBookForm reads the submitted form as the user typed it; the store checks the values.
+func readBookForm(c *gin.Context) templates.BookForm {
+	return templates.BookForm{
+		ID:       pathID(c), // 0 for a new book: its address has no id
+		Title:    c.PostForm("title"),
+		ISBN:     c.PostForm("isbn"),
+		Authors:  strings.ReplaceAll(c.PostForm("author"), "\r\n", "\n"), // browsers send CRLF
+		Category: c.PostForm("category"),
+		Status:   c.PostForm("status"),
+		Price:    c.PostForm("price"),
 	}
 }
 
 // applyBookForm returns book with the values of the form. The category and the authors
 // keep their records while the text of the field is the same. Otherwise they get names,
 // and the store finds or creates the records.
-func applyBookForm(book model.Book, form partials.BookForm) model.Book {
+func applyBookForm(book model.Book, form templates.BookForm) model.Book {
 	book.Title, book.ISBN, book.Status = form.Title, form.ISBN, form.Status
 	book.Price = parsePrice(form.Price)
 	if form.Category != book.Category.Name {
 		book.CategoryID, book.Category = 0, model.Category{Name: form.Category}
 	}
-	if form.Author != authorLines(book) {
-		book.Authors = parseAuthors(form.Author, book.Authors)
+	if form.Authors != authorLines(book) {
+		book.Authors = parseAuthors(form.Authors, book.Authors)
 	}
 	return book
 }
@@ -207,18 +160,6 @@ func parseAuthors(text string, current []model.Author) []model.Author {
 	return authors
 }
 
-func toBookItem(book model.Book) partials.BookItem {
-	return partials.BookItem{
-		ID:       book.ID,
-		Title:    book.Title,
-		ISBN:     book.ISBN,
-		Author:   book.AuthorNames(),
-		Category: book.Category.Name,
-		Status:   book.Status,
-		Price:    formatPrice(book.Price),
-	}
-}
-
 // parsePrice reads the optional price. A text that is not a number becomes NaN, which the
 // store refuses with the rule for prices.
 func parsePrice(raw string) *float64 {
@@ -231,11 +172,4 @@ func parsePrice(raw string) *float64 {
 		price = math.NaN()
 	}
 	return &price
-}
-
-func formatPrice(price *float64) string {
-	if price == nil {
-		return ""
-	}
-	return strconv.FormatFloat(*price, 'f', 2, 64)
 }

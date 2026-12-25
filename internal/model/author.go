@@ -35,3 +35,11 @@ func (a *Author) Normalize() error {
 	a.Bio = &bio
 	return validate.Text("bio", bio, 0)
 }
+
+// BioText returns the bio, or "" when there is none.
+func (a Author) BioText() string {
+	if a.Bio == nil {
+		return ""
+	}
+	return *a.Bio
+}

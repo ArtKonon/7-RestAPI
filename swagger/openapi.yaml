@@ -337,7 +337,8 @@ paths:
       description: |
         Each client address may make 20 registrations per hour; the web form at
         `/register` shares the count. A registration counts when it reaches the
-        password hash (a new account or a taken email); invalid input does not count.
+        password hash (a new account or a taken email); invalid input gets `422` and does
+        not count.
       requestBody:
         required: true
         content:
@@ -349,8 +350,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/User" }
+        "409":
+          description: An account with this email already exists (`duplicate_email`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "422":
-          description: Invalid email or password (`validation_error`), or the email is taken (`duplicate_email`).
+          description: Invalid body, email or password (`validation_error`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -373,10 +379,11 @@ paths:
       description: |
         Failed sign-ins are counted per client address: 5 for one email and 100 in all
         within 15 minutes. Then the server answers `429` until the window ends, even for
-        the right password. A successful sign-in resets the count for that email. The
-        web sign-in form at `/login` shares the same count. Attempts that are still being
-        checked take places too; if only they fill the limit, `Retry-After` is 1. An IPv6
-        client is counted by its /64 network.
+        the right password. A sign-in without a password counts as a failure. A
+        successful sign-in resets the count for that email. The web sign-in form at
+        `/login` shares the same count. Attempts that are still being checked take places
+        too; if only they fill the limit, `Retry-After` is 1. An IPv6 client is counted by
+        its /64 network.
       requestBody:
         required: true
         content:
@@ -574,9 +581,9 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Token from `POST /api/v1/auth/login` (HS256, valid for 24 hours). The server
-        reads the account and its role from the database on every request, so a role
-        change or a removed account takes effect at once.
+        Token from `POST /api/v1/auth/login` (HS256, valid for 24 hours). The token
+        holds no role: the server reads the account and its role from the database on
+        every request, so a role change or a removed account takes effect at once.
 
   parameters:
     Id:

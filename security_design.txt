@@ -50,6 +50,9 @@ Librarian or admin
 - DELETE /books/{id}
 - A visitor without a session is sent to /login (htmx: HX-Redirect). A signed-in
   reader gets 403.
+- The form of an id that no record has gives 404, also when the id is not a number.
+
+GET /clock answers with the time only. It reads neither the session nor the database.
 
 No setting turns these rules off. A test calls every route of the server, API and web, as
 a visitor, a reader, a librarian and an admin. It has the rules of both matrices in a
@@ -57,15 +60,14 @@ table. A route that is not in the table fails the test.
 
 API authentication
 - POST /auth/login returns a JWT signed with HS256 by JWT_SECRET. The token holds the
-  user id, the role, iat, nbf and exp (24 hours).
+  user id, iat, nbf and exp (24 hours). It holds no role.
 - AuthMiddleware reads "Authorization: Bearer <token>", accepts only HS256 and
   requires exp. Then it loads the account of the token from the database (one query
   by primary key) and stores its id and role in the Gin context. A removed account
   gets 401. RequireRole runs after it: 401 without a valid token, 403 for a role that
   is not allowed.
 - The role is read from the database on every request, so a role change or a removed
-  account takes effect at once. The role in the token is only information for the
-  client.
+  account takes effect at once.
 
 Web sessions
 - The sign-in form at /login sets the cookie libratrack_session: a JWT like the API
@@ -73,11 +75,13 @@ Web sessions
 - Cookie flags: HttpOnly, SameSite=Lax, Path=/, Secure when the request came over
   HTTPS (directly or with X-Forwarded-Proto: https).
 - The role is read from the database on every request, so a role change or a removed
-  account takes effect at once.
-- Sign-out is a POST that deletes the cookie.
+  account takes effect at once. A user whose session is not valid counts as a visitor.
+  When the database fails, a request with a session gets 500, as in the API.
+- Sign-out is a POST that deletes the cookie. It does not read the session, so it also
+  works when the database fails.
 
 Request forgery and redirects
-- Every web route goes through http.CrossOriginProtection: a cross-site POST, PUT or
+- Every page goes through http.CrossOriginProtection: a cross-site POST, PUT or
   DELETE (by Sec-Fetch-Site or Origin) gets 403. Safe methods always pass.
 - The JSON API is not checked this way: it needs a bearer token, which a browser
   does not add by itself.
@@ -85,28 +89,34 @@ Request forgery and redirects
   backslash.
 
 Passwords and sign-in
-- Passwords are 8 to 72 bytes, stored as bcrypt hashes, never trimmed.
+- Passwords have at least 8 characters and at most 72 bytes. They are stored as bcrypt
+  hashes, never trimmed.
 - Emails are checked with net/mail and stored in lower case.
 - An unknown email and a wrong password get the same answer in the same time (a
   bcrypt comparison with a dummy hash runs for an unknown email).
+- The API and the web forms use one service (package auth), which owns the limits. So
+  they share the counters, and neither of them can skip a limit.
 - Failed sign-ins are limited per client address: 5 for one email and 100 in all
-  within 15 minutes; then 429 with Retry-After. The API and the web form share the
-  counters. A successful sign-in resets the counter of that email. The limit of the
+  within 15 minutes; then 429 with Retry-After. A sign-in without a password counts as
+  a failure. A successful sign-in resets the counter of that email. The limit of the
   address is higher, because many people can share one address (NAT, Docker Desktop).
 - Registrations are limited per client address: 20 per hour; then 429 with
-  Retry-After. The API and the web form share the counter. Only attempts that reach
-  the password hash count (a new account or a taken email); a malformed email or a
-  short password does not.
+  Retry-After. Only attempts that reach the password hash count (a new account or a
+  taken email). A malformed email or a password of a wrong length gets 422 before the
+  limit is checked, so it does not count.
 - An attempt takes its place in the limit before the password is checked, so parallel
-  requests cannot get around it. An attempt that the server could not check is free.
+  requests cannot get around it. A sign-in that the server could not check is free.
 - The client address is the peer address. X-Forwarded-For counts only from proxies
-  listed in TRUSTED_PROXIES. An IPv6 client is counted by its /64 network.
+  listed in TRUSTED_PROXIES. An IPv6 client is counted by its /64 network, because one
+  device can choose any address in it. So all link-local clients (fe80::) share one
+  counter, as the clients behind one NAT do.
 - The limiter keeps a hash of the email, not the email.
 - The limiter counters live in memory: one server instance counts on its own.
 
 Input and data protection
-- A JSON body and a web form are at most 1 MiB. A book has at most 100 authors, so one
-  request cannot write thousands of rows.
+- A JSON body and a web form are at most 1 MiB; a larger form gives 413 before the role
+  is checked. A book has at most 100 authors, so one request cannot write thousands of
+  rows.
 - The store checks every book, author, category and copy before it writes it (package
   model): required texts, the length of the column, no null character, valid UTF-8, the
   range of a price and a year. So the API and the web forms follow the same rules.
@@ -146,19 +156,22 @@ Browser protections (every response)
 Secrets and configuration
 - JWT_SECRET is required and must be at least 32 bytes; the server does not start
   otherwise. It signs API tokens and web sessions.
-- Secrets come only from the environment; .env is ignored by git, .env.example holds
-  no secret values.
+- Secrets come only from the environment, and only package config reads them. .env is
+  ignored by git, .env.example holds no secret values.
 - Compose opens the PostgreSQL port only on 127.0.0.1: its password is public.
 - An unknown value of TRUSTED_PROXIES, DB_LOG_LEVEL or GIN_MODE stops the server, so a
   typo never changes a protection or a log level silently.
 
 Logging and errors
-- The request log holds method, path, status, latency, client address and user agent.
-  Request bodies, and so passwords, are never logged. Query strings are not logged
-  either: they hold searches and the email filter of the loan list. The path is logged
-  as it was sent (escaped), so it cannot start a new line. /clock is not logged.
+- The request log holds method, path, status, latency, client address, user agent and
+  the reason of a server error. Request bodies, and so passwords, are never logged. Query
+  strings are not logged either: they hold searches and the email filter of the loan
+  list. The path is logged as it was sent (escaped), so it cannot start a new line.
+  /clock is not logged.
 - The SQL log shows the queries without the values, so it holds no emails and no
   password hashes.
 - A panic gives a generic 500; the details go only to the log, without the headers of
   the request, because they hold the session cookie.
-- Errors use one JSON envelope and never contain driver messages or stack traces.
+- API errors use one JSON envelope. When the server fails, a page says "The server could
+  not complete the request. Try again." No answer contains driver messages or stack
+  traces.

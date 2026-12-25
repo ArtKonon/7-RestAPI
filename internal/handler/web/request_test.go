@@ -1,10 +1,6 @@
 package web
 
-import (
-	"net/http"
-	"net/http/httptest"
-	"testing"
-)
+import "testing"
 
 // The pages themselves are tested in internal/app, on the real router and database.
 
@@ -34,10 +30,9 @@ func TestSafeNextAcceptsOnlyLocalPaths(t *testing.T) {
 // PostgreSQL rejects a null character and invalid UTF-8 with an error, so the search
 // must not pass them on. Spaces around the text would hide every match.
 func TestSearchTextIsCleaned(t *testing.T) {
-	for _, target := range []string{"/books?q=du%00ne", "/books?q=du%FFne", "/books?q=%20dune%20"} {
-		req := httptest.NewRequest(http.MethodGet, target, nil)
-		if got := searchQuery(req); got != "dune" {
-			t.Errorf("searchQuery(%s) = %q, want %q", target, got, "dune")
+	for _, text := range []string{"du\x00ne", "du\xffne", " dune "} {
+		if got := cleanSearch(text); got != "dune" {
+			t.Errorf("cleanSearch(%q) = %q, want %q", text, got, "dune")
 		}
 	}
 }

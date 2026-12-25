@@ -11,15 +11,15 @@ import (
 	"gorm.io/gorm"
 
 	"libratrack/internal/apierror"
+	"libratrack/internal/auth"
 	"libratrack/internal/config"
 	"libratrack/internal/handler"
 	webhandler "libratrack/internal/handler/web"
 	"libratrack/internal/middleware"
 	"libratrack/internal/model"
-	"libratrack/internal/ratelimit"
 	"libratrack/internal/repository"
 	"libratrack/swagger"
-	webasset "libratrack/web"
+	"libratrack/web"
 )
 
 // NewRouter returns the API of the course contract (docs/assignment.md, section 3). Every
@@ -41,14 +41,11 @@ func NewRouter() http.Handler {
 // only stores db, so tests can call it with a zero gorm.DB.
 func NewRouterWithDB(db *gorm.DB, cfg config.Config) http.Handler {
 	store := repository.NewStore(db)
-	// One limiter of each kind for the API and the HTML forms, so both entry points
-	// count the same attempts.
-	logins := ratelimit.NewLoginLimiter()
-	registrations := ratelimit.NewRegistrationLimiter()
+	service := auth.NewService(store, cfg.JWTSecret)
 
 	router := newBaseRouter(cfg.TrustedProxies)
-	registerAPIRoutes(router.Group("/api/v1"), &handler.API{Store: store, Logins: logins, Registrations: registrations})
-	registerWebRoutes(router, &webhandler.Handler{Store: store, Logins: logins, Registrations: registrations})
+	registerAPIRoutes(router.Group("/api/v1"), &handler.API{Store: store, Auth: service})
+	registerWebRoutes(router, &webhandler.Handler{Store: store, Auth: service})
 	return router
 }
 
@@ -67,7 +64,7 @@ func registerAPIRoutes(api *gin.RouterGroup, h *handler.API) {
 	api.POST("/auth/login", h.Login)
 
 	// Any signed-in user. The role comes from the database, not from the token.
-	signedIn := api.Group("", middleware.AuthMiddleware(h.Store))
+	signedIn := api.Group("", middleware.AuthMiddleware(h.Auth))
 	signedIn.GET("/me/loans", h.MyLoans)
 
 	// Librarian or admin: every change of the catalog, and the loans.
@@ -100,7 +97,7 @@ func newBaseRouter(trustedProxies []string) *gin.Engine {
 		log.Printf("warning: invalid trusted proxies %v: %v; trusting none", trustedProxies, err)
 		_ = router.SetTrustedProxies(nil)
 	}
-	router.Use(middleware.Logger(), middleware.Recovery(), middleware.SecurityHeaders(), middleware.CORS())
+	router.Use(middleware.WithoutZone, middleware.Logger(), middleware.Recovery(), middleware.SecurityHeaders(), middleware.CORS())
 
 	router.NoRoute(func(c *gin.Context) {
 		apierror.Write(c, http.StatusNotFound, apierror.CodeNotFound, "route not found")
@@ -149,55 +146,34 @@ func mountSwagger(router *gin.Engine) {
 	})
 }
 
-// registerWebRoutes mounts the HTML catalog. The pages that change the catalog go
-// through h.RequireEditor, and every form post is checked against cross-site requests.
+// registerWebRoutes mounts the HTML pages: a group of routes for each kind of visitor.
 func registerWebRoutes(router *gin.Engine, h *webhandler.Handler) {
-	router.GET("/static/*filepath", gin.WrapH(http.StripPrefix("/static/", http.FileServer(http.FS(webasset.AssetFS)))))
+	// These need no session, so an open start page does not ask the database for the user
+	// every 2 seconds.
+	router.GET("/static/*filepath", gin.WrapH(http.FileServerFS(web.Static)))
+	router.GET("/clock", h.Clock)
 
-	pages := router.Group("", crossOriginGuard())
-	pages.GET("/", wrap(h.StartPage))
-	pages.GET("/clock", wrap(h.Clock))
-	pages.GET("/books", wrap(h.ListBooksPage))
-	pages.GET("/authors", wrap(h.AuthorsPage))
-	pages.GET("/login", wrap(h.LoginPage))
-	pages.POST("/login", wrap(h.Login))
-	pages.POST("/logout", wrap(h.Logout))
-	pages.GET("/register", wrap(h.RegisterPage))
-	pages.POST("/register", wrap(h.Register))
+	// Signing out does not need the account, so it works also when the database is down.
+	forms := router.Group("", webhandler.SameOrigin, webhandler.ReadForm)
+	forms.POST("/logout", h.Logout)
 
-	pages.GET("/books/new", wrap(h.RequireEditor(h.NewBookPage)))
-	pages.GET("/books/:id/edit", wrap(h.RequireEditor(h.EditBookPage)))
-	pages.GET("/authors/:id/edit", wrap(h.RequireEditor(h.EditAuthorPage)))
-	pages.POST("/books", wrap(h.RequireEditor(h.CreateBook)))
-	pages.POST("/books/:id", wrap(h.RequireEditor(h.UpdateBook)))
-	pages.DELETE("/books/:id", wrap(h.RequireEditor(h.DeleteBook)))
-	pages.POST("/authors/:id", wrap(h.RequireEditor(h.UpdateAuthor)))
-}
+	// Everybody.
+	pages := forms.Group("", h.Session)
+	pages.GET("/", h.StartPage)
+	pages.GET("/books", h.BooksPage)
+	pages.GET("/authors", h.AuthorsPage)
+	pages.GET("/login", h.LoginPage)
+	pages.POST("/login", h.Login)
+	pages.GET("/register", h.RegisterPage)
+	pages.POST("/register", h.Register)
 
-// crossOriginGuard rejects state-changing requests that a browser sends from another
-// site (CSRF). It uses the Sec-Fetch-Site and Origin headers, so the forms need no
-// token. Safe methods (GET, HEAD, OPTIONS) always pass.
-func crossOriginGuard() gin.HandlerFunc {
-	protection := http.NewCrossOriginProtection()
-	return func(c *gin.Context) {
-		if err := protection.Check(c.Request); err != nil {
-			c.String(http.StatusForbidden, "cross-origin request rejected")
-			c.Abort()
-			return
-		}
-		c.Next()
-	}
-}
-
-// wrap adapts a net/http handler to gin. It copies the gin path parameters into
-// r.PathValue and the client address (resolved with the trusted proxies) into the
-// request context, so the web handlers stay plain net/http code.
-func wrap(fn http.HandlerFunc) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		for _, param := range c.Params {
-			c.Request.SetPathValue(param.Key, param.Value)
-		}
-		req := c.Request.WithContext(webhandler.WithClientIP(c.Request.Context(), c.ClientIP()))
-		fn(c.Writer, req)
-	}
+	// Librarian or admin: every change of the catalog.
+	staff := pages.Group("", webhandler.RequireEditor)
+	staff.GET("/books/new", h.NewBookPage)
+	staff.GET("/books/:id/edit", h.EditBookPage)
+	staff.GET("/authors/:id/edit", h.EditAuthorPage)
+	staff.POST("/books", h.CreateBook)
+	staff.POST("/books/:id", h.UpdateBook)
+	staff.DELETE("/books/:id", h.DeleteBook)
+	staff.POST("/authors/:id", h.UpdateAuthor)
 }

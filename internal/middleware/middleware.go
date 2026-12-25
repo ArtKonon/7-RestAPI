@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"time"
 
@@ -12,6 +13,15 @@ import (
 
 	"libratrack/internal/apierror"
 )
+
+// WithoutZone removes the zone from a link-local IPv6 address of the client:
+// "fe80::1%en0" becomes "fe80::1". gin cannot read an address with a zone, so the log and
+// the limits would get an empty one.
+func WithoutZone(c *gin.Context) {
+	if addr, err := netip.ParseAddrPort(c.Request.RemoteAddr); err == nil {
+		c.Request.RemoteAddr = netip.AddrPortFrom(addr.Addr().WithZone(""), addr.Port()).String()
+	}
+}
 
 // Logger writes one line per request. It never logs bodies, which hold passwords, or
 // query strings, which hold searches and the emails of readers. The path stays escaped,

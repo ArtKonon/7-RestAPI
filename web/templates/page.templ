@@ -1,0 +1,72 @@
+package templates
+
+import "libratrack/internal/model"
+
+// Viewer is who looks at the page. A visitor without a session is an empty Viewer.
+type Viewer struct{ Email, Role string }
+
+// SignedIn reports whether the viewer has a session.
+func (v Viewer) SignedIn() bool {
+	return v.Email != ""
+}
+
+// CanEdit reports whether the viewer may change the catalog.
+func (v Viewer) CanEdit() bool {
+	return v.Role == model.RoleLibrarian || v.Role == model.RoleAdmin
+}
+
+// htmxConfig turns off two things that no page needs. The <style> element for request
+// indicators is not allowed by the Content-Security-Policy. The history cache would keep
+// copies of the pages, with the email of the user, in localStorage after signing out.
+const htmxConfig = `{"includeIndicatorStyles":false,"historyCacheSize":0}`
+
+// Page is the whole document: the navigation and, below it, the content of one page.
+// active is the address of the current link in the navigation.
+templ Page(title, active string, viewer Viewer) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ title }</title>
+			<link rel="stylesheet" href="/static/css/styles.css"/>
+			<meta name="htmx-config" content={ htmxConfig }/>
+			<script src="/static/js/htmx.min.js"></script>
+			<script src="/static/js/forms.js" defer></script>
+		</head>
+		<body>
+			<main class="container">
+				<nav class="main-nav" aria-label="Main navigation">
+					<div class="nav-links">
+						@navLink("/", "Start", active)
+						@navLink("/books", "Books", active)
+						@navLink("/authors", "Authors", active)
+					</div>
+					if viewer.SignedIn() {
+						<form class="nav-user" method="post" action="/logout">
+							<span>{ viewer.Email } ({ viewer.Role })</span>
+							<button class="button small secondary" type="submit">Sign out</button>
+						</form>
+					} else {
+						<div class="nav-links">
+							@navLink("/login", "Sign in", active)
+							@navLink("/register", "Create account", active)
+						</div>
+					}
+				</nav>
+				{ children... }
+			</main>
+		</body>
+	</html>
+}
+
+templ navLink(path, label, active string) {
+	<a href={ path } class={ "nav-link", templ.KV("active", path == active) }>{ label }</a>
+}
+
+// formProblem says why a form was refused. Before the first submit there is no problem.
+templ formProblem(problem string) {
+	if problem != "" {
+		<div class="alert error" role="alert">{ problem }</div>
+	}
+}
