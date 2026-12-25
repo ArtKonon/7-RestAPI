@@ -61,7 +61,7 @@ templ AuthorsContent(authors []AuthorCard, viewer partials.Viewer, query string,
 							<th>Author</th>
 							<th>Bio</th>
 							<th>Books</th>
-							if viewer.CanEdit {
+							if viewer.CanEdit() {
 								<th>Actions</th>
 							}
 						</tr>
@@ -87,7 +87,7 @@ templ AuthorsContent(authors []AuthorCard, viewer partials.Viewer, query string,
 										}
 									</ul>
 								</td>
-								if viewer.CanEdit {
+								if viewer.CanEdit() {
 									<td class="actions">
 										<a class="button small secondary" href={ "/authors/" + strconv.Itoa(author.ID) + "/edit" }>Edit</a>
 									</td>

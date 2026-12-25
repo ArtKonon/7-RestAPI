@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"libratrack/internal/app"
 	"libratrack/internal/auth"
 	"libratrack/internal/model"
 	"libratrack/internal/ratelimit"
@@ -149,6 +148,12 @@ func TestAccountPageStates(t *testing.T) {
 			t.Errorf("%s: a signed-in user must see the account, not the form: %s", path, signedIn)
 		}
 	}
+
+	_, librarian := p.account("librarian@example.com", model.RoleLibrarian)
+	const hint = "Ask an administrator for the librarian role to change it."
+	if !strings.Contains(p.open(reader, "/login").Body.String(), hint) || strings.Contains(p.open(librarian, "/login").Body.String(), hint) {
+		t.Error("the page must tell a reader, and only a reader, how to get the librarian role")
+	}
 }
 
 // http.Redirect cleans the path ("/./x" becomes "/x"), and browsers read "/\" as "//".
@@ -278,24 +283,19 @@ func TestRequireEditor(t *testing.T) {
 	_, forged := p.account("second@example.com", model.RoleLibrarian)
 	t.Setenv("JWT_SECRET", "app-test-secret-0123456789abcdef")
 
-	unprotected := p
-	unprotected.router = app.NewRouterWithDB(p.db)
-
 	tests := []struct {
 		name     string
-		product  product
 		token    string
 		status   int
 		location string
 	}{
-		{name: "a session with a wrong signature is a visitor", product: p, token: forged, status: 303, location: "/login?next=%2Fbooks%2F1%2Fedit"},
-		{name: "a reader is refused", product: p, token: reader, status: 403},
-		{name: "a librarian gets the form", product: p, token: librarian, status: 200},
-		{name: "a catalog without protection has no rule", product: unprotected, status: 200},
+		{name: "a session with a wrong signature is a visitor", token: forged, status: 303, location: "/login?next=%2Fbooks%2F1%2Fedit"},
+		{name: "a reader is refused", token: reader, status: 403},
+		{name: "a librarian gets the form", token: librarian, status: 200},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := tt.product.open(tt.token, "/books/1/edit")
+			res := p.open(tt.token, "/books/1/edit")
 			if res.Code != tt.status || res.Header().Get("Location") != tt.location {
 				t.Fatalf("got %d to %q, want %d to %q", res.Code, res.Header().Get("Location"), tt.status, tt.location)
 			}
@@ -319,15 +319,17 @@ func TestBooksPageShowsEditActionsOnlyToEditors(t *testing.T) {
 			t.Errorf("%s: the navigation has no %s: %s", tt.name, tt.wantText, books)
 		}
 		for _, action := range []string{
-			`href="/books/new"`, `href="/books/1/edit"`,
+			`<th>Actions</th>`, `href="/books/new"`, `href="/books/1/edit"`,
 			`hx-delete="/books/1" hx-confirm="Delete this book?`, `hx-target="closest tr" hx-swap="outerHTML"`,
 		} {
 			if strings.Contains(books, action) != tt.canEdit {
 				t.Errorf("%s: the book list shows %s = %v, want %v", tt.name, action, !tt.canEdit, tt.canEdit)
 			}
 		}
-		if strings.Contains(authors, `href="/authors/1/edit"`) != tt.canEdit {
-			t.Errorf("%s: the author list shows the edit link = %v, want %v", tt.name, !tt.canEdit, tt.canEdit)
+		for _, action := range []string{`<th>Actions</th>`, `href="/authors/1/edit"`} {
+			if strings.Contains(authors, action) != tt.canEdit {
+				t.Errorf("%s: the author list shows %s = %v, want %v", tt.name, action, !tt.canEdit, tt.canEdit)
+			}
 		}
 	}
 }

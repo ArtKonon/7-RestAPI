@@ -42,10 +42,6 @@ func run() error {
 	}
 	gin.SetMode(cfg.GinMode)
 
-	if !cfg.RequireAuthForWrites {
-		log.Println("warning: REQUIRE_AUTH_FOR_WRITES=false: anyone can change the catalog without signing in")
-	}
-
 	if err := repository.RunMigrations(cfg.DatabaseURL, cfg.MigrationsPath); err != nil {
 		return fmt.Errorf("run migrations: %w", err)
 	}
@@ -71,11 +67,8 @@ func run() error {
 	}
 
 	server := &http.Server{
-		Addr: ":" + cfg.Port,
-		Handler: app.NewRouterWithDB(db,
-			app.WithAuthForWrites(cfg.RequireAuthForWrites),
-			app.WithTrustedProxies(cfg.TrustedProxies),
-		),
+		Addr:              ":" + cfg.Port,
+		Handler:           app.NewRouterWithDB(db, cfg),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

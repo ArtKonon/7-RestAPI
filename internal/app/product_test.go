@@ -17,6 +17,7 @@ import (
 
 	"libratrack/internal/app"
 	"libratrack/internal/auth"
+	"libratrack/internal/config"
 	"libratrack/internal/model"
 	"libratrack/internal/repository"
 	"libratrack/internal/testdb"
@@ -35,13 +36,13 @@ func newProduct(t *testing.T) product {
 	t.Helper()
 	db := testdb.Schema(t)
 	t.Setenv("JWT_SECRET", "app-test-secret-0123456789abcdef")
-	return product{t: t, db: db, router: app.NewRouterWithDB(db, app.WithAuthForWrites(true))}
+	return product{t: t, db: db, router: app.NewRouterWithDB(db, config.Config{})}
 }
 
 // newProductWithoutDB is for requests that do not reach the database: the router only
 // stores the pointer. These tests also run without TEST_DATABASE_URL.
 func newProductWithoutDB(t *testing.T) product {
-	return product{t: t, router: app.NewRouterWithDB(&gorm.DB{}, app.WithAuthForWrites(true))}
+	return product{t: t, router: app.NewRouterWithDB(&gorm.DB{}, config.Config{})}
 }
 
 // newEmptyProduct is newProduct without the demo data. The ids start at 1.

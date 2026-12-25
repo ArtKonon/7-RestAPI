@@ -9,17 +9,22 @@ package partials
 import "github.com/a-h/templ"
 import templruntime "github.com/a-h/templ/runtime"
 
-// Viewer describes who is looking at a page.
+import "libratrack/internal/model"
+
+// Viewer describes who is looking at a page. A visitor without a session has no role.
 type Viewer struct {
 	Email string
 	Role  string
-	// CanEdit is true when the viewer may change the catalog.
-	CanEdit bool
 }
 
 // SignedIn reports whether the viewer has a session.
 func (v Viewer) SignedIn() bool {
 	return v.Email != ""
+}
+
+// CanEdit reports whether the viewer may change the catalog.
+func (v Viewer) CanEdit() bool {
+	return v.Role == model.RoleLibrarian || v.Role == model.RoleAdmin
 }
 
 func MainNav(active string, viewer Viewer) templ.Component {
@@ -171,7 +176,7 @@ func MainNav(active string, viewer Viewer) templ.Component {
 			var templ_7745c5c3_Var8 string
 			templ_7745c5c3_Var8, templ_7745c5c3_Err = templ.JoinStringErrs(viewer.Email)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `partials/main_nav.templ`, Line: 25, Col: 24}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `partials/main_nav.templ`, Line: 30, Col: 24}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var8))
 			if templ_7745c5c3_Err != nil {
@@ -184,7 +189,7 @@ func MainNav(active string, viewer Viewer) templ.Component {
 			var templ_7745c5c3_Var9 string
 			templ_7745c5c3_Var9, templ_7745c5c3_Err = templ.JoinStringErrs(viewer.Role)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `partials/main_nav.templ`, Line: 25, Col: 41}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `partials/main_nav.templ`, Line: 30, Col: 41}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var9))
 			if templ_7745c5c3_Err != nil {

@@ -1,16 +1,21 @@
 package partials
 
-// Viewer describes who is looking at a page.
+import "libratrack/internal/model"
+
+// Viewer describes who is looking at a page. A visitor without a session has no role.
 type Viewer struct {
 	Email string
 	Role  string
-	// CanEdit is true when the viewer may change the catalog.
-	CanEdit bool
 }
 
 // SignedIn reports whether the viewer has a session.
 func (v Viewer) SignedIn() bool {
 	return v.Email != ""
+}
+
+// CanEdit reports whether the viewer may change the catalog.
+func (v Viewer) CanEdit() bool {
+	return v.Role == model.RoleLibrarian || v.Role == model.RoleAdmin
 }
 
 templ MainNav(active string, viewer Viewer) {

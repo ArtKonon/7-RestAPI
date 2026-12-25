@@ -68,7 +68,7 @@ func BooksContent(items []partials.BookItem, viewer partials.Viewer, query strin
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		if viewer.CanEdit {
+		if viewer.CanEdit() {
 			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "<a class=\"button primary\" href=\"/books/new\">Create book</a>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
@@ -101,7 +101,7 @@ func BooksContent(items []partials.BookItem, viewer partials.Viewer, query strin
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			if viewer.CanEdit {
+			if viewer.CanEdit() {
 				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "<th>Actions</th>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
@@ -112,7 +112,7 @@ func BooksContent(items []partials.BookItem, viewer partials.Viewer, query strin
 				return templ_7745c5c3_Err
 			}
 			for _, item := range items {
-				templ_7745c5c3_Err = partials.ItemRow(item, viewer.CanEdit).Render(ctx, templ_7745c5c3_Buffer)
+				templ_7745c5c3_Err = partials.ItemRow(item, viewer.CanEdit()).Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

@@ -20,8 +20,8 @@ how the two fit together.
 - **Web UI:** book and author lists with live search, 50 rows per page; create, edit
   and delete books, edit authors, sign in, create an account.
 - **API reference:** OpenAPI 3 specification with Swagger UI at `/swagger/index.html`.
-- **Secure defaults:** only librarians and admins change the catalog, and the server
-  does not start without a strong `JWT_SECRET`.
+- **Security:** only librarians and admins change the catalog, and the server does not
+  start without a strong `JWT_SECRET`.
 
 ## Quick start
 
@@ -33,8 +33,8 @@ docker compose up --build     # PostgreSQL 16 and the server on localhost:8080
 ```
 
 Without `ADMIN_EMAIL` and `ADMIN_PASSWORD` the server creates no admin account: then
-nobody can give the librarian role, and with the default `REQUIRE_AUTH_FOR_WRITES=true`
-nobody can change the catalog. `ADMIN_EMAIL` alone makes an existing account admin.
+nobody can give the librarian role, and nobody can change the catalog. `ADMIN_EMAIL`
+alone makes an existing account admin.
 
 At startup the server applies the migrations (they include demo data), creates or
 promotes the admin account from `ADMIN_EMAIL` and `ADMIN_PASSWORD`, and listens on
@@ -91,7 +91,6 @@ docker compose up -d --no-build
 | `PORT` | `8080` | HTTP port. |
 | `MIGRATIONS_PATH` | `migrations` | Directory with the SQL migrations. |
 | `JWT_SECRET` | none, **required** | Signs API tokens and web sessions. At least 32 bytes: `openssl rand -hex 32`. |
-| `REQUIRE_AUTH_FOR_WRITES` | `true` | `true`: only librarians and admins change the catalog, in the API and in the web UI. `false`: anyone can; use it only for demos and the course checks (the server logs a warning). |
 | `ADMIN_EMAIL` | empty | This account becomes `admin` at startup. Without `ADMIN_PASSWORD` it must exist, and the log names it: check that it is yours. |
 | `ADMIN_PASSWORD` | empty | With `ADMIN_EMAIL`: creates the account if it does not exist (8 to 72 bytes). An existing account becomes admin only if this is its password; otherwise the server does not start. A new value does not change the password of the account: the server logs a warning. |
 | `TRUSTED_PROXIES` | empty | Comma-separated IPs or CIDRs of reverse proxies that may set `X-Forwarded-For`. Empty: the peer address is the client address. |
@@ -229,7 +228,7 @@ docs/                 assignment text and code review
 | Workflow | What it checks |
 |---|---|
 | `ci.yml` (course) | the official files match `.github/tests.sha256`; `gofmt`; `go vet`; the course autotests |
-| `theme8-check.yml` | static checks; migrations up, down and up again; `go test -race` on a real database with no skipped tests; a curl smoke test of the API; a constant number of SELECTs for `GET /api/v1/books` (no N+1) |
+| `theme8-check.yml` | static checks; migrations up, down and up again; `go test -race` on a real database with no skipped tests; a curl smoke test of the API, signed in as an admin; a constant number of SELECTs for `GET /api/v1/books` (no N+1) |
 | `image.yml` | `go vet`; `go test -race` on a real database; the container image starts on an empty database and serves the API, the pages and the static files. A push to `main` then publishes the [image](#container-image); a pull request does not |
 
 ## Course contract
@@ -244,9 +243,9 @@ model (`category_id`, `author_ids`) on PostgreSQL.
 
 ## Design decisions
 
-- **Secure by default.** `REQUIRE_AUTH_FOR_WRITES` is `true` unless set otherwise,
-  and `JWT_SECRET` is required. The theme 8 smoke test writes without a token, so its
-  workflow sets `REQUIRE_AUTH_FOR_WRITES=false` openly in the workflow file.
+- **No public writes.** Only librarians and admins change the catalog, in the API and in
+  the web UI. No setting turns this off, so a forgotten setting cannot open the catalog
+  to everybody. `JWT_SECRET` has no default value: without it the server does not start.
 - **Roles come from the database.** The web UI keeps a signed JWT in an HttpOnly,
   SameSite=Lax cookie for 12 hours; the API uses the same kind of token as a bearer
   token for 24 hours. Both read the account on every request (one query by primary
@@ -302,10 +301,14 @@ model (`category_id`, `author_ids`) on PostgreSQL.
   because its headers hold the session cookie.
 - **Loan list.** A filter without a value gives `400`, not all loans: a script that lost
   the inventory number must not take back another copy.
-- **One forced change to an official file.** The theme 8 check needs the module name
+- **Changes to files of the course.** The theme 8 check needs the module name
   `libratrack`, while the course template uses `homework`. So
-  `internal/app/helpers_test.go` imports `libratrack/internal/app`. This is the only
-  difference from the original files, and `.github/tests.sha256` records it.
+  `internal/app/helpers_test.go` imports `libratrack/internal/app`, and
+  `.github/tests.sha256` records this change. The original smoke test in
+  `theme8-check.yml` starts the server without `JWT_SECRET` and writes without a token.
+  The server allows neither, so the test now sets a random secret, signs in as an admin
+  and sends the token with every write. All its checks stay; new ones cover the sign-in
+  and a write without a token (`401`).
 - **English UI.** Browsers write their own validation messages in the language of the
   operating system; `web/static/js/forms.js` replaces them with English text. The
   server checks every form again.

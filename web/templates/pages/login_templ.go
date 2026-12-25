@@ -107,7 +107,7 @@ func LoginContent(form LoginForm, viewer partials.Viewer) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			if !viewer.CanEdit {
+			if !viewer.CanEdit() {
 				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "<p class=\"muted-text\">This account can read the catalog. Ask an administrator for the librarian role to change it.</p>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err

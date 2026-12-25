@@ -27,7 +27,7 @@ templ LoginContent(form LoginForm, viewer partials.Viewer) {
 		</header>
 		if viewer.SignedIn() {
 			<p class="welcome-text">Signed in as { viewer.Email } ({ viewer.Role }).</p>
-			if !viewer.CanEdit {
+			if !viewer.CanEdit() {
 				<p class="muted-text">This account can read the catalog. Ask an administrator for the librarian role to change it.</p>
 			}
 		} else {

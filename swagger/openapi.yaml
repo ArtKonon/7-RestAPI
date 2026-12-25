@@ -14,8 +14,7 @@ info:
     * Sign in with `POST /api/v1/auth/login` and send the token as
       `Authorization: Bearer <token>`. The token is valid for 24 hours.
     * Catalog writes (books, categories, authors, copies) need a librarian or admin
-      token. With `REQUIRE_AUTH_FOR_WRITES=false` they are public (demo and course
-      checks only).
+      token.
     * `app.NewRouter()` (in-memory, used by the course autotests) serves the course
       contract of `/api/v1/books` instead: plain `author` and `category` strings and
       the `?category=` filter. See the `FlatBook` schema and `docs/assignment.md`.
@@ -85,7 +84,7 @@ paths:
     post:
       operationId: createBook
       tags: [books]
-      summary: Create a book
+      summary: Create a book (librarian or admin)
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -122,7 +121,7 @@ paths:
     put:
       operationId: replaceBook
       tags: [books]
-      summary: Replace a book
+      summary: Replace a book (librarian or admin)
       description: Full replacement. Omitted optional fields become null; authors are replaced.
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -145,7 +144,7 @@ paths:
     delete:
       operationId: deleteBook
       tags: [books]
-      summary: Delete a book with its copies, finished loans and author links
+      summary: Delete a book with its copies, finished loans and author links (librarian or admin)
       security: [{ bearerAuth: [] }]
       responses:
         "204": { description: Deleted. }
@@ -180,7 +179,7 @@ paths:
     post:
       operationId: createCopy
       tags: [copies]
-      summary: Add a copy of a book
+      summary: Add a copy of a book (librarian or admin)
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -235,7 +234,7 @@ paths:
     post:
       operationId: createCategory
       tags: [categories]
-      summary: Create a category
+      summary: Create a category (librarian or admin)
       description: Names are unique ignoring case.
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -292,7 +291,7 @@ paths:
     post:
       operationId: createAuthor
       tags: [authors]
-      summary: Create an author
+      summary: Create an author (librarian or admin)
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true

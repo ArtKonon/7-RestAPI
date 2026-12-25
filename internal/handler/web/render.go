@@ -19,9 +19,6 @@ type Handler struct {
 	Books   repository.BookRepository
 	Authors repository.AuthorRepository
 	Users   repository.UserRepository
-	// EditorsOnly lets only librarians and admins change the catalog. Without it every
-	// visitor may change it.
-	EditorsOnly bool
 	// Logins and Registrations are the limiters of the JSON API, so both entry points
 	// count the same attempts.
 	Logins        *ratelimit.LoginLimiter

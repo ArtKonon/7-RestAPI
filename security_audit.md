@@ -4,7 +4,7 @@ Scope: the server started with `go run ./cmd/api` (`app.NewRouterWithDB`): the J
 API, the web UI, configuration and the database layer. The in-memory course router
 (`app.NewRouter`) has no accounts and is out of scope.
 
-Date: 2026-12-25. Code: the changes after commit `06ed550`. The access rules are in
+Date: 2026-12-25. Code: the changes after commit `21757a8`. The access rules are in
 [security_design.txt](security_design.txt).
 
 Status values: **Fixed** (the code closes the issue, and a test checks it where a test
@@ -70,13 +70,15 @@ trade-off, kept on purpose).
 - Finding: an earlier version of this report called the book routes protected while
   they were open. Writes to books, copies, categories and authors were public.
 - Fix: these routes are in one group with `AuthMiddleware` and
-  `RequireRole(librarian, admin)` when `REQUIRE_AUTH_FOR_WRITES` is `true`, which is the
-  default. The web forms use the same rule through `RequireEditor`. `false` is meant
-  only for demos and the course smoke test; the server logs a warning.
+  `RequireRole(librarian, admin)`. The web forms use the same rule through
+  `RequireEditor`.
+- Until 2026-12-25 the setting `REQUIRE_AUTH_FOR_WRITES=false` made these routes public,
+  for demos and for the smoke test of the course. The setting is removed, so a forgotten
+  value cannot open the catalog. The smoke test signs in as an admin.
 - Tests: `TestAccessToEveryRoute` (every route of the API and of the web UI for every
-  role, with the protection on and off), `TestRequireEditor`,
-  `TestProtectedWebRoutesSendAnonymousVisitorsToSignIn`,
-  `TestBooksPageShowsEditActionsOnlyToEditors`, `TestLoad_Defaults`.
+  role), `TestRequireEditor`, `TestProtectedWebRoutesSendAnonymousVisitorsToSignIn`,
+  `TestBooksPageShowsEditActionsOnlyToEditors`, and the smoke test in
+  `theme8-check.yml` (a write without a token gives `401`).
 
 ### 3. No role checks (RBAC)
 - Severity: High. Status: Fixed.

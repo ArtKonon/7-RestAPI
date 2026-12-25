@@ -266,10 +266,11 @@ jobs:
           build_app() { go build -o bin/api ./cmd/api; }
           check "go build ./cmd/api" build_app
 
-          # The server protects catalog writes and requires JWT_SECRET by default. This
-          # smoke test checks the API contract without accounts, so it switches the
-          # protection off explicitly and uses a throwaway secret for this run only.
-          REQUIRE_AUTH_FOR_WRITES=false JWT_SECRET="$(openssl rand -hex 32)" \
+          # Every catalog write needs a librarian or an admin. The server creates this admin at
+          # startup, and the checks below sign in with it. The password and the JWT secret are
+          # random and only for this run.
+          export ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD="$(openssl rand -hex 16)"
+          JWT_SECRET="$(openssl rand -hex 32)" \
             DATABASE_URL="$APP_URL" MIGRATIONS_PATH=migrations PORT=8080 ./bin/api > app.log 2>&1 &
           echo $! > app.pid
           trap 'kill $(cat app.pid) 2>/dev/null || true' EXIT
@@ -288,13 +289,13 @@ jobs:
 
           BASE=http://localhost:8080/api/v1
 
+          AUTH=() # holds the token after the sign-in; reads are public, so they never send it
           api() {
             local m="$1" p="$2" b="${3:-}"
-            if [ -n "$b" ]; then
-              curl -s -o resp.json -w '%{http_code}' -X "$m" "$BASE$p" -H 'Content-Type: application/json' -d "$b"
-            else
-              curl -s -o resp.json -w '%{http_code}' -X "$m" "$BASE$p"
-            fi
+            local args=(-s -o resp.json -w '%{http_code}' -X "$m" "$BASE$p")
+            if [ "$m" != GET ]; then args+=("${AUTH[@]}"); fi
+            if [ -n "$b" ]; then args+=(-H 'Content-Type: application/json' -d "$b"); fi
+            curl "${args[@]}"
           }
           http() { # name expected-status method path [body]
             local name="$1" want="$2"; shift 2
@@ -320,6 +321,11 @@ jobs:
             { [ "$status" = "204" ] || [ "$status" = "200" ]; } && grep -qi '^access-control-allow-origin:' headers.txt
           }
           check "CORS preflight is handled" cors_ok
+
+          # sign-in: without the token the same write is refused
+          http "POST /categories without a token -> 401" 401 POST /categories '{"name":"Smoke Category"}'
+          http "POST /auth/login signs the admin in" 200 POST /auth/login "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}"
+          AUTH=(-H "Authorization: Bearer $(jq -r .token resp.json)")
 
           # categories and authors
           http "POST /categories creates a category" 201 POST /categories '{"name":"Smoke Category"}'

@@ -17,7 +17,7 @@ templ BooksContent(items []partials.BookItem, viewer partials.Viewer, query stri
 				<h1>Books</h1>
 				<p>Overview of the catalog and quick access to create or update records.</p>
 			</div>
-			if viewer.CanEdit {
+			if viewer.CanEdit() {
 				<a class="button primary" href="/books/new">Create book</a>
 			}
 		</header>
@@ -39,14 +39,14 @@ templ BooksContent(items []partials.BookItem, viewer partials.Viewer, query stri
 							<th>Category</th>
 							<th>Status</th>
 							<th>Price</th>
-							if viewer.CanEdit {
+							if viewer.CanEdit() {
 								<th>Actions</th>
 							}
 						</tr>
 					</thead>
 					<tbody>
 						for _, item := range items {
-							@partials.ItemRow(item, viewer.CanEdit)
+							@partials.ItemRow(item, viewer.CanEdit())
 						}
 					</tbody>
 				</table>

@@ -24,19 +24,15 @@ Public
 - GET  /categories, /categories/{id}, /authors, /authors/{id}
 - POST /auth/register, /auth/login
 
-Catalog writes: librarian or admin (REQUIRE_AUTH_FOR_WRITES=true, the default)
-- POST   /books, /books/{id}/copies, /categories, /authors
-- PUT    /books/{id}
-- DELETE /books/{id}
-- With REQUIRE_AUTH_FOR_WRITES=false these routes are public. Use it only for demos
-  and the course smoke test; the server logs a warning at startup.
-
 Any signed-in account
 - GET  /me/loans
 
-Librarian or admin (always)
-- GET  /loans
-- POST /loans, /loans/{id}/return
+Librarian or admin
+- POST   /books, /books/{id}/copies, /categories, /authors
+- PUT    /books/{id}
+- DELETE /books/{id}
+- GET    /loans
+- POST   /loans, /loans/{id}/return
 
 Admin only
 - GET  /users
@@ -48,16 +44,16 @@ Public
   /health
 - POST /login, /register, /logout
 
-Librarian or admin (REQUIRE_AUTH_FOR_WRITES=true, the default)
+Librarian or admin
 - GET    /books/new, /books/{id}/edit, /authors/{id}/edit
 - POST   /books, /books/{id}, /authors/{id}
 - DELETE /books/{id}
 - A visitor without a session is sent to /login (htmx: HX-Redirect). A signed-in
   reader gets 403.
 
-A test calls every route of the server, API and web, as a visitor, a reader, a librarian
-and an admin. It has the rules of both matrices in a table. A route that is not in the
-table fails the test.
+No setting turns these rules off. A test calls every route of the server, API and web, as
+a visitor, a reader, a librarian and an admin. It has the rules of both matrices in a
+table. A route that is not in the table fails the test.
 
 API authentication
 - POST /auth/login returns a JWT signed with HS256 by JWT_SECRET. The token holds the
@@ -146,8 +142,8 @@ Secrets and configuration
 - Secrets come only from the environment; .env is ignored by git, .env.example holds
   no secret values.
 - Compose opens the PostgreSQL port only on 127.0.0.1: its password is public.
-- An unknown value of REQUIRE_AUTH_FOR_WRITES, TRUSTED_PROXIES, DB_LOG_LEVEL or GIN_MODE
-  stops the server, so a typo never changes a protection or a log level silently.
+- An unknown value of TRUSTED_PROXIES, DB_LOG_LEVEL or GIN_MODE stops the server, so a
+  typo never changes a protection or a log level silently.
 
 Logging and errors
 - The request log holds method, path, status, latency, client address and user agent.

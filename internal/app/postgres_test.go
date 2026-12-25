@@ -9,7 +9,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"libratrack/internal/app"
 	"libratrack/internal/model"
 )
 
@@ -51,18 +50,29 @@ func TestAccessToEveryRoute(t *testing.T) {
 		"GET /api/v1/categories/:id":         byAnyone,
 		"GET /api/v1/authors":                byAnyone,
 		"GET /api/v1/authors/:id":            byAnyone,
-		"GET /api/v1/me/loans":               byReader,
-		"GET /api/v1/loans":                  byLibrarian,
-		"POST /api/v1/loans":                 byLibrarian,
-		"POST /api/v1/loans/:id/return":      byLibrarian,
-		"GET /api/v1/users":                  byAdmin,
-		"PUT /api/v1/users/:id/role":         byAdmin,
-	}
-	catalogWrites := []string{
-		"POST /api/v1/books", "PUT /api/v1/books/:id", "DELETE /api/v1/books/:id",
-		"POST /api/v1/books/:id/copies", "POST /api/v1/categories", "POST /api/v1/authors",
-		"GET /books/new", "GET /books/:id/edit", "GET /authors/:id/edit",
-		"POST /books", "POST /books/:id", "DELETE /books/:id", "POST /authors/:id",
+
+		"GET /api/v1/me/loans": byReader,
+
+		"GET /books/new":        byLibrarian,
+		"GET /books/:id/edit":   byLibrarian,
+		"GET /authors/:id/edit": byLibrarian,
+		"POST /books":           byLibrarian,
+		"POST /books/:id":       byLibrarian,
+		"DELETE /books/:id":     byLibrarian,
+		"POST /authors/:id":     byLibrarian,
+
+		"POST /api/v1/books":            byLibrarian,
+		"PUT /api/v1/books/:id":         byLibrarian,
+		"DELETE /api/v1/books/:id":      byLibrarian,
+		"POST /api/v1/books/:id/copies": byLibrarian,
+		"POST /api/v1/categories":       byLibrarian,
+		"POST /api/v1/authors":          byLibrarian,
+		"GET /api/v1/loans":             byLibrarian,
+		"POST /api/v1/loans":            byLibrarian,
+		"POST /api/v1/loans/:id/return": byLibrarian,
+
+		"GET /api/v1/users":          byAdmin,
+		"PUT /api/v1/users/:id/role": byAdmin,
 	}
 
 	p := newProduct(t)
@@ -71,52 +81,43 @@ func TestAccessToEveryRoute(t *testing.T) {
 	_, tokens[byLibrarian] = p.account("librarian@example.com", model.RoleLibrarian)
 	_, tokens[byAdmin] = p.account("admin@example.com", model.RoleAdmin)
 
-	for _, protected := range []bool{true, false} {
-		for _, route := range catalogWrites {
-			access[route] = byAnyone
-			if protected {
-				access[route] = byLibrarian
-			}
+	routes := p.router.(*gin.Engine).Routes()
+	if len(routes) != len(access) {
+		t.Errorf("the router has %d routes, the table has %d", len(routes), len(access))
+	}
+	for _, route := range routes {
+		name := route.Method + " " + route.Path
+		lowest, listed := access[name]
+		if !listed {
+			t.Errorf("%s is not in the table: decide who may use it", name)
+			continue
 		}
-		router := app.NewRouterWithDB(p.db, app.WithAuthForWrites(protected)).(*gin.Engine)
-		p.router = router
-		if len(router.Routes()) != len(access) {
-			t.Errorf("the router has %d routes, the table has %d", len(router.Routes()), len(access))
+		// The id does not exist and the body is empty, so no request changes anything.
+		path := strings.Replace(route.Path, ":id", "999999", 1)
+		var status [byAdmin + 1]int
+		for level, token := range tokens {
+			req := httptest.NewRequest(route.Method, path, nil)
+			req.Header.Set("HX-Request", "true")
+			if token != "" {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			status[level] = p.browse(token, req).Code
 		}
-		for _, route := range router.Routes() {
-			name := route.Method + " " + route.Path
-			lowest, listed := access[name]
-			if !listed {
-				t.Errorf("%s is not in the table: decide who may use it", name)
-				continue
+		for level, got := range status {
+			var ok bool
+			switch {
+			case lowest == byAnyone:
+				ok = got == status[byAdmin] // the same for all; a sign-in without a body is 401
+			case level == byAnyone:
+				ok = got == http.StatusUnauthorized
+			case level < lowest:
+				ok = got == http.StatusForbidden
+			default:
+				ok = got != http.StatusUnauthorized && got != http.StatusForbidden
 			}
-			// The id does not exist and the body is empty, so no request changes anything.
-			path := strings.Replace(route.Path, ":id", "999999", 1)
-			var status [byAdmin + 1]int
-			for level, token := range tokens {
-				req := httptest.NewRequest(route.Method, path, nil)
-				req.Header.Set("HX-Request", "true")
-				if token != "" {
-					req.Header.Set("Authorization", "Bearer "+token)
-				}
-				status[level] = p.browse(token, req).Code
-			}
-			for level, got := range status {
-				var ok bool
-				switch {
-				case lowest == byAnyone:
-					ok = got == status[byAdmin] // the same for all; a sign-in without a body is 401
-				case level == byAnyone:
-					ok = got == http.StatusUnauthorized
-				case level < lowest:
-					ok = got == http.StatusForbidden
-				default:
-					ok = got != http.StatusUnauthorized && got != http.StatusForbidden
-				}
-				if !ok {
-					t.Errorf("%s (protection %v): %v for a visitor, a reader, a librarian and an admin", name, protected, status)
-					break
-				}
+			if !ok {
+				t.Errorf("%s: %v for a visitor, a reader, a librarian and an admin", name, status)
+				break
 			}
 		}
 	}

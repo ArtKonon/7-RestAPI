@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"libratrack/internal/apierror"
+	"libratrack/internal/config"
 	"libratrack/internal/handler"
 	webhandler "libratrack/internal/handler/web"
 	"libratrack/internal/middleware"
@@ -36,36 +37,9 @@ func NewRouter() http.Handler {
 	return router
 }
 
-// Option configures NewRouterWithDB.
-type Option func(*options)
-
-type options struct {
-	requireAuthForWrites bool
-	trustedProxies       []string
-}
-
-// WithAuthForWrites lets only librarians and admins change the catalog: the API
-// needs their bearer token and the HTML forms need their sign-in session. Without it
-// these routes are public. cmd/api turns it on unless REQUIRE_AUTH_FOR_WRITES=false.
-func WithAuthForWrites(enabled bool) Option {
-	return func(o *options) { o.requireAuthForWrites = enabled }
-}
-
-// WithTrustedProxies names the reverse proxies (IPs or CIDRs) whose X-Forwarded-For
-// header gives the client address. Without it the peer address is the client
-// address, so a client cannot fake its address to get around the login limit.
-func WithTrustedProxies(proxies []string) Option {
-	return func(o *options) { o.trustedProxies = proxies }
-}
-
 // NewRouterWithDB returns the server: the JSON API and the HTML pages on PostgreSQL. It
 // only stores db, so tests can call it with a zero gorm.DB.
-func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
-	var o options
-	for _, opt := range opts {
-		opt(&o)
-	}
-
+func NewRouterWithDB(db *gorm.DB, cfg config.Config) http.Handler {
 	books := repository.NewGormBookRepository(db)
 	authors := repository.NewAuthorRepository(db)
 	users := repository.NewUserRepository(db)
@@ -82,15 +56,7 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	userHandler := handler.NewUserHandler(users)
 	loanHandler := handler.NewLoanHandler(repository.NewLoanRepository(db), users)
 
-	// authenticated reads the account of the token, so roles come from the database.
-	authenticated := middleware.AuthMiddleware(users)
-	staffOnly := []gin.HandlerFunc{authenticated, middleware.RequireRole(model.RoleLibrarian, model.RoleAdmin)}
-	var catalogWriteGuard []gin.HandlerFunc
-	if o.requireAuthForWrites {
-		catalogWriteGuard = staffOnly
-	}
-
-	router := newBaseRouter(o.trustedProxies)
+	router := newBaseRouter(cfg.TrustedProxies)
 	api := router.Group("/api/v1")
 
 	// Public: catalog reads, registration and login.
@@ -105,27 +71,24 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 	api.POST("/auth/register", authHandler.Register)
 	api.POST("/auth/login", authHandler.Login)
 
-	// Catalog writes: public unless WithAuthForWrites(true).
-	writes := api.Group("", catalogWriteGuard...)
-	writes.POST("/books", bookHandler.Create)
-	writes.PUT("/books/:id", bookHandler.Update)
-	writes.DELETE("/books/:id", bookHandler.Delete)
-	writes.POST("/books/:id/copies", copyHandler.Create)
-	writes.POST("/categories", categoryHandler.Create)
-	writes.POST("/authors", authorHandler.Create)
+	// Any signed-in user. The role comes from the database, not from the token.
+	signedIn := api.Group("", middleware.AuthMiddleware(users))
+	signedIn.GET("/me/loans", loanHandler.Mine)
 
-	// Any signed-in user.
-	protected := api.Group("", authenticated)
-	protected.GET("/me/loans", loanHandler.Mine)
-
-	// Librarian or admin.
-	staff := api.Group("", staffOnly...)
+	// Librarian or admin: every change of the catalog, and the loans.
+	staff := signedIn.Group("", middleware.RequireRole(model.RoleLibrarian, model.RoleAdmin))
+	staff.POST("/books", bookHandler.Create)
+	staff.PUT("/books/:id", bookHandler.Update)
+	staff.DELETE("/books/:id", bookHandler.Delete)
+	staff.POST("/books/:id/copies", copyHandler.Create)
+	staff.POST("/categories", categoryHandler.Create)
+	staff.POST("/authors", authorHandler.Create)
 	staff.GET("/loans", loanHandler.List)
 	staff.POST("/loans", loanHandler.Create)
 	staff.POST("/loans/:id/return", loanHandler.Return)
 
 	// Admin only.
-	admin := api.Group("", authenticated, middleware.RequireRole(model.RoleAdmin))
+	admin := signedIn.Group("", middleware.RequireRole(model.RoleAdmin))
 	admin.GET("/users", userHandler.List)
 	admin.PUT("/users/:id/role", userHandler.UpdateRole)
 
@@ -133,7 +96,6 @@ func NewRouterWithDB(db *gorm.DB, opts ...Option) http.Handler {
 		Books:         books,
 		Authors:       authors,
 		Users:         users,
-		EditorsOnly:   o.requireAuthForWrites,
 		Logins:        logins,
 		Registrations: registrations,
 	})

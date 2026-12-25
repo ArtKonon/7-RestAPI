@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -29,16 +28,14 @@ type Config struct {
 	// JWTSecret signs API tokens and browser sessions. It is required and only
 	// validated here: package auth reads JWT_SECRET itself.
 	JWTSecret string
-	// RequireAuthForWrites protects catalog writes (books, categories, authors, copies)
-	// with a librarian or admin account. It is on unless REQUIRE_AUTH_FOR_WRITES=false.
-	RequireAuthForWrites bool
-	GinMode              string
+	GinMode   string
 	// AdminEmail names the account that becomes admin at startup. AdminPassword creates
 	// it when it does not exist and proves that an existing one is the operator's.
 	AdminEmail    string
 	AdminPassword string
 	// TrustedProxies are the reverse proxies (IPs or CIDRs) whose X-Forwarded-For
-	// header gives the client address. Empty means the peer address is the client.
+	// header gives the client address. Empty means the peer address is the client, so a
+	// client cannot fake its address to get around the login limit.
 	TrustedProxies []string
 }
 
@@ -47,21 +44,19 @@ type Config struct {
 func Load() (Config, error) {
 	logLevel, logLevelErr := getchoice("DB_LOG_LEVEL", "info", "silent", "error", "warn", "info")
 	ginMode, ginModeErr := getchoice("GIN_MODE", "release", "debug", "test", "release")
-	requireAuth, requireAuthErr := getbool("REQUIRE_AUTH_FOR_WRITES", true)
 	cfg := Config{
-		Port:                 getenv("PORT", "8080"),
-		DatabaseURL:          getenv("DATABASE_URL", DefaultDatabaseURL),
-		MigrationsPath:       getenv("MIGRATIONS_PATH", "migrations"),
-		DBLogLevel:           logLevel,
-		JWTSecret:            os.Getenv("JWT_SECRET"),
-		RequireAuthForWrites: requireAuth,
-		GinMode:              ginMode,
-		AdminEmail:           strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
-		AdminPassword:        os.Getenv("ADMIN_PASSWORD"),
-		TrustedProxies:       getlist("TRUSTED_PROXIES"),
+		Port:           getenv("PORT", "8080"),
+		DatabaseURL:    getenv("DATABASE_URL", DefaultDatabaseURL),
+		MigrationsPath: getenv("MIGRATIONS_PATH", "migrations"),
+		DBLogLevel:     logLevel,
+		JWTSecret:      os.Getenv("JWT_SECRET"),
+		GinMode:        ginMode,
+		AdminEmail:     strings.TrimSpace(os.Getenv("ADMIN_EMAIL")),
+		AdminPassword:  os.Getenv("ADMIN_PASSWORD"),
+		TrustedProxies: getlist("TRUSTED_PROXIES"),
 	}
 
-	problems := []error{logLevelErr, ginModeErr, requireAuthErr} // errors.Join drops nil
+	problems := []error{logLevelErr, ginModeErr} // errors.Join drops nil
 
 	switch {
 	case cfg.JWTSecret == "":
@@ -100,20 +95,6 @@ func getenv(key, fallback string) string {
 		return value
 	}
 	return fallback
-}
-
-// getbool returns fallback for an unset variable and an error for a value that
-// strconv.ParseBool does not accept, so a typo never switches a protection off.
-func getbool(key string, fallback bool) (bool, error) {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return fallback, nil
-	}
-	value, err := strconv.ParseBool(raw)
-	if err != nil {
-		return fallback, fmt.Errorf("%s must be true or false, got %q", key, raw)
-	}
-	return value, nil
 }
 
 // getchoice returns fallback for an unset variable and an error for a value that is not

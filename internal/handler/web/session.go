@@ -51,35 +51,22 @@ func (h *Handler) viewer(r *http.Request) partials.Viewer {
 	if v, ok := r.Context().Value(viewerKey{}).(partials.Viewer); ok {
 		return v
 	}
-	var v partials.Viewer
-	if user, ok := h.sessionUser(r); ok {
-		v.Email, v.Role = user.Email, user.Role
-	}
-	v.CanEdit = !h.EditorsOnly || isEditor(v.Role)
-	return v
-}
-
-func (h *Handler) sessionUser(r *http.Request) (model.User, bool) {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
-		return model.User{}, false
+		return partials.Viewer{}
 	}
 	claims, err := auth.ParseToken(cookie.Value)
 	if err != nil {
-		return model.User{}, false
+		return partials.Viewer{}
 	}
 	user, err := h.Users.GetByID(r.Context(), claims.UserID)
 	if err != nil {
 		if !errors.Is(err, repository.ErrNotFound) {
 			log.Printf("web: load session user: %v", err)
 		}
-		return model.User{}, false
+		return partials.Viewer{}
 	}
-	return user, true
-}
-
-func isEditor(role string) bool {
-	return role == model.RoleLibrarian || role == model.RoleAdmin
+	return partials.Viewer{Email: user.Email, Role: user.Role}
 }
 
 // RequireEditor lets the request through only when the viewer may change the catalog.
@@ -87,7 +74,7 @@ func isEditor(role string) bool {
 func (h *Handler) RequireEditor(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		viewer := h.viewer(r)
-		if viewer.CanEdit {
+		if viewer.CanEdit() {
 			next(w, r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)))
 			return
 		}
