@@ -1,9 +1,11 @@
-// Package auth signs people in and creates accounts. The JSON API and the web pages use
-// the same Service, so both follow the same rules and count the same attempts.
+// Package auth signs people in and out, creates accounts and changes passwords. The JSON API
+// and the web pages use the same Service, so both follow the same rules and count the same
+// attempts.
 package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 
 	"libratrack/internal/model"
@@ -14,7 +16,7 @@ import (
 // ErrInvalidCredentials is the answer to an unknown email and to a wrong password alike.
 var ErrInvalidCredentials = errors.New("invalid email or password")
 
-// Service signs people in, creates accounts and issues tokens.
+// Service signs people in, creates accounts, issues tokens and changes passwords.
 type Service struct {
 	store         *repository.Store
 	secret        []byte
@@ -103,4 +105,43 @@ func (s *Service) Register(ctx context.Context, ip, email, password string) (use
 		return model.User{}, LimitError{"registration", wait}
 	}
 	return user, err
+}
+
+// ChangePassword gives a signed-in user a new password and ends all sign-ins of the account.
+// The returned account is for the next token of this client. The current password is needed:
+// a stolen token of a reader or librarian must not be enough to take the account over. A
+// wrong one (ErrWrongPassword) counts as a failed sign-in.
+func (s *Service) ChangePassword(ctx context.Context, ip, email, current, password string) (model.User, error) {
+	if err := ValidatePassword(password); err != nil {
+		return model.User{}, err
+	}
+	user, err := s.SignIn(ctx, ip, email, current)
+	if errors.Is(err, ErrInvalidCredentials) {
+		return model.User{}, ErrWrongPassword
+	}
+	if err != nil {
+		return model.User{}, err
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return model.User{}, err
+	}
+	return s.store.SetPassword(ctx, user, hash)
+}
+
+// ResetPassword gives an account a temporary password, ends all its sign-ins and returns the
+// password. Only the answer to the administrator has it. The hash takes time, so it comes
+// first: then the account has almost no time to change between the read and the write.
+func (s *Service) ResetPassword(ctx context.Context, id int) (string, error) {
+	password := rand.Text()[:12] // letters and digits, 60 random bits
+	hash, err := HashPassword(password)
+	if err != nil {
+		return "", err
+	}
+	user, err := s.store.User(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	_, err = s.store.SetPassword(ctx, user, hash)
+	return password, err
 }

@@ -20,7 +20,7 @@ type BookForm struct {
 	ID       int // 0 is a new book
 	Title    string
 	ISBN     string
-	Authors  string // one name on each line
+	Authors  string // one name on each line, because a comma can be a part of a name ("King, Stephen")
 	Category string
 	Status   string
 	Price    string
@@ -173,9 +173,9 @@ func BooksPage(books []model.Book, list List, viewer Viewer) templ.Component {
 						return templ_7745c5c3_Err
 					}
 					var templ_7745c5c3_Var7 string
-					templ_7745c5c3_Var7, templ_7745c5c3_Err = templ.JoinStringErrs(book.AuthorNames())
+					templ_7745c5c3_Var7, templ_7745c5c3_Err = templ.JoinStringErrs(book.AuthorNames(", "))
 					if templ_7745c5c3_Err != nil {
-						return templ.Error{Err: templ_7745c5c3_Err, FileName: `books.templ`, Line: 81, Col: 31}
+						return templ.Error{Err: templ_7745c5c3_Err, FileName: `books.templ`, Line: 81, Col: 35}
 					}
 					_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var7))
 					if templ_7745c5c3_Err != nil {
@@ -456,7 +456,7 @@ func BookFormPage(form BookForm, problem string, viewer Viewer) templ.Component 
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 34, "\"></div></div><div class=\"form-actions left\"><a class=\"button secondary\" href=\"/books\">Back to list</a> <button class=\"button primary\" type=\"submit\">Save</button></div></form>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 34, "\"></div></div><div class=\"form-actions\"><a class=\"button secondary\" href=\"/books\">Back to list</a> <button class=\"button primary\" type=\"submit\">Save</button></div></form>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

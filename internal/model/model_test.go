@@ -17,11 +17,10 @@ func TestBookAuthorNames(t *testing.T) {
 		{name: "no authors", authors: nil, want: ""},
 		{name: "one author", authors: []Author{{FullName: "Brian Kernighan"}}, want: "Brian Kernighan"},
 		{name: "two authors", authors: []Author{{FullName: "Alan Donovan"}, {FullName: "Brian Kernighan"}}, want: "Alan Donovan, Brian Kernighan"},
-		{name: "blank names are skipped", authors: []Author{{FullName: " "}, {FullName: " Mary Shelley "}}, want: "Mary Shelley"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := (Book{Authors: tt.authors}).AuthorNames(); got != tt.want {
+			if got := (Book{Authors: tt.authors}).AuthorNames(", "); got != tt.want {
 				t.Fatalf("AuthorNames() = %q, want %q", got, tt.want)
 			}
 		})

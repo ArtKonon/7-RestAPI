@@ -31,20 +31,9 @@ const (
 	CodeInternal          = "internal_server_error"
 )
 
-// Body is the top-level error response.
-type Body struct {
-	Error Detail `json:"error"`
-}
-
-// Detail holds a machine-readable code and a human-readable message.
-type Detail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
 // Write aborts the request and sends the error envelope with the given status.
 func Write(c *gin.Context, status int, code, message string) {
-	c.AbortWithStatusJSON(status, Body{Error: Detail{Code: code, Message: message}})
+	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code, "message": message}})
 }
 
 // Fail aborts the request and sends the answer to err.
@@ -74,7 +63,7 @@ func Explain(c *gin.Context, err error) (status int, code, text string) {
 	case errors.Is(err, repository.ErrInvalidReference):
 		return http.StatusUnprocessableEntity, CodeInvalidReference, text
 	case errors.Is(err, repository.ErrInvalidValue), errors.Is(err, auth.ErrInvalidEmail),
-		errors.Is(err, auth.ErrShortPassword), errors.Is(err, auth.ErrLongPassword):
+		errors.Is(err, auth.ErrShortPassword), errors.Is(err, auth.ErrLongPassword), errors.Is(err, auth.ErrWrongPassword):
 		return http.StatusUnprocessableEntity, CodeValidation, text
 	}
 	_ = c.Error(err)

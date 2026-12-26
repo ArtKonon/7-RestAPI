@@ -2,7 +2,6 @@
 package app
 
 import (
-	"log"
 	"net/http"
 	"path"
 	"strings"
@@ -27,7 +26,7 @@ import (
 // the server runs NewRouterWithDB.
 func NewRouter() http.Handler {
 	router := newBaseRouter(nil)
-	books := handler.NewFlatBookHandler()
+	books := &handler.FlatBookHandler{}
 	api := router.Group("/api/v1")
 	api.POST("/books", books.Create)
 	api.GET("/books", books.List)
@@ -66,6 +65,7 @@ func registerAPIRoutes(api *gin.RouterGroup, h *handler.API) {
 	// Any signed-in user. The role comes from the database, not from the token.
 	signedIn := api.Group("", middleware.AuthMiddleware(h.Auth))
 	signedIn.GET("/me/loans", h.MyLoans)
+	signedIn.PUT("/me/password", h.ChangePassword)
 
 	// Librarian or admin: every change of the catalog, and the loans.
 	staff := signedIn.Group("", middleware.RequireRole(model.RoleLibrarian, model.RoleAdmin))
@@ -83,6 +83,7 @@ func registerAPIRoutes(api *gin.RouterGroup, h *handler.API) {
 	admin := signedIn.Group("", middleware.RequireRole(model.RoleAdmin))
 	admin.GET("/users", h.ListUsers)
 	admin.PUT("/users/:id/role", h.UpdateRole)
+	admin.POST("/users/:id/reset-password", h.ResetPassword)
 }
 
 // newBaseRouter sets up middleware (with the security headers), JSON 404/405 answers,
@@ -92,12 +93,8 @@ func registerAPIRoutes(api *gin.RouterGroup, h *handler.API) {
 func newBaseRouter(trustedProxies []string) *gin.Engine {
 	router := gin.New()
 	router.HandleMethodNotAllowed = true
-	if err := router.SetTrustedProxies(trustedProxies); err != nil {
-		// config.Load validates TRUSTED_PROXIES; trusting no proxy is the safe fallback.
-		log.Printf("warning: invalid trusted proxies %v: %v; trusting none", trustedProxies, err)
-		_ = router.SetTrustedProxies(nil)
-	}
-	router.Use(middleware.WithoutZone, middleware.Logger(), middleware.Recovery(), middleware.SecurityHeaders(), middleware.CORS())
+	_ = router.SetTrustedProxies(trustedProxies) // config.Load refuses a wrong address
+	router.Use(middleware.WithoutZone, middleware.Logger(), middleware.Recovery(), middleware.SecurityHeaders, middleware.CORS)
 
 	router.NoRoute(func(c *gin.Context) {
 		apierror.Write(c, http.StatusNotFound, apierror.CodeNotFound, "route not found")
@@ -137,12 +134,8 @@ func mountSwagger(router *gin.Engine) {
 			apierror.Write(c, http.StatusNotFound, apierror.CodeNotFound, "file not found")
 			return
 		}
-		contentType, ok := swaggerContentTypes[path.Ext(name)]
-		if !ok {
-			contentType = "application/octet-stream"
-		}
 		c.Header("Content-Security-Policy", middleware.SwaggerContentSecurityPolicy)
-		c.Data(http.StatusOK, contentType, data)
+		c.Data(http.StatusOK, swaggerContentTypes[path.Ext(name)], data)
 	})
 }
 
@@ -153,7 +146,8 @@ func registerWebRoutes(router *gin.Engine, h *webhandler.Handler) {
 	router.GET("/static/*filepath", gin.WrapH(http.FileServerFS(web.Static)))
 	router.GET("/clock", h.Clock)
 
-	// Signing out does not need the account, so it works also when the database is down.
+	// Signing out reads the session itself: the browser must forget it also when the database
+	// is down.
 	forms := router.Group("", webhandler.SameOrigin, webhandler.ReadForm)
 	forms.POST("/logout", h.Logout)
 
@@ -167,8 +161,13 @@ func registerWebRoutes(router *gin.Engine, h *webhandler.Handler) {
 	pages.GET("/register", h.RegisterPage)
 	pages.POST("/register", h.Register)
 
+	// Any signed-in user.
+	signedIn := pages.Group("", webhandler.RequireSignIn)
+	signedIn.GET("/account", h.AccountPage)
+	signedIn.POST("/account", h.ChangePassword)
+
 	// Librarian or admin: every change of the catalog.
-	staff := pages.Group("", webhandler.RequireEditor)
+	staff := signedIn.Group("", webhandler.RequireEditor)
 	staff.GET("/books/new", h.NewBookPage)
 	staff.GET("/books/:id/edit", h.EditBookPage)
 	staff.GET("/authors/:id/edit", h.EditAuthorPage)

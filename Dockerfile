@@ -15,14 +15,13 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api
 
 # Run stage: no shell, no package manager, a non-root user (65532).
+# The binary is all that the server needs: the templates, the static files, Swagger UI and
+# the migrations are embedded in it.
 FROM gcr.io/distroless/static-debian13:nonroot
-WORKDIR /app
-
-# Templates, static files and Swagger UI are embedded in the binary; the server
-# reads only the migrations from disk (MIGRATIONS_PATH=migrations, relative to /app).
-COPY --from=build /out/api ./api
-COPY --from=build /src/migrations ./migrations
-
+# The server looks for .env in the working directory. The one of the base image is open only
+# to nonroot, so with it the server does not start for docker run --user.
+WORKDIR /
+COPY --from=build /out/api /api
 USER nonroot:nonroot
 EXPOSE 8080
-ENTRYPOINT ["/app/api"]
+ENTRYPOINT ["/api"]

@@ -3,6 +3,7 @@ package repository_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -323,6 +324,7 @@ func TestUpdateRoleKeepsTheLastAdmin(t *testing.T) {
 		}
 	}
 
+	setRole(first.ID, model.RoleLibrarian, nil) // there is no admin yet, so this is not the last one
 	setRole(first.ID, model.RoleAdmin, nil)
 	setRole(first.ID, model.RoleReader, repository.ErrConflict)
 	if user, err := store.User(t.Context(), first.ID); err != nil || user.Role != model.RoleAdmin {
@@ -447,12 +449,13 @@ func TestErrorsForTheClient(t *testing.T) {
 		{"categories_name_key", errorOf(store.CreateCategory(ctx, model.Category{Name: "Repo Test"})), conflict, nameTaken},
 		{"uq_categories_name_lower", errorOf(store.CreateCategory(ctx, model.Category{Name: "repo TEST"})), conflict, nameTaken},
 		{"copies_inventory_no_key", errorOf(store.CreateCopy(ctx, model.Copy{BookID: other.ID, InventoryNo: "LENT"})), conflict, "a copy with this inventory number already exists"},
-		{"users_email_key", errorOf(store.CreateUser(ctx, model.User{Email: reader.Email})), conflict, "an account with this email already exists"},
+		{"users_email_key", errorOf(store.CreateUser(ctx, model.User{Email: reader.Email, Role: model.RoleReader})), conflict, "an account with this email already exists"},
 		{"uq_loans_active_copy", errorOf(store.CreateLoan(ctx, lent.ID, admin.ID, tomorrow)), conflict, notForLoan},
 		{"lost copy", errorOf(store.CreateLoan(ctx, lost.ID, reader.ID, tomorrow)), conflict, notForLoan},
 		{"second return", errorOf(store.ReturnLoan(ctx, returned.ID)), conflict, "loan was already returned"},
 		{"trg_loans_keep_active", store.DeleteBook(ctx, book.ID), conflict, "a copy of this book is on loan. Take it back before you delete the book"},
 		{"last admin", errorOf(store.UpdateRole(ctx, admin.ID, model.RoleReader)), conflict, "this is the last administrator, make another account admin first"},
+		{"old session version", errorOf(store.SetPassword(ctx, model.User{ID: reader.ID, SessionVersion: 1}, "new hash")), conflict, "the account has changed at the same moment. Try again"},
 
 		{"fk_books_category", errorOf(store.CreateBook(ctx, with(func(b *model.Book) { b.CategoryID = unknown }))), reference, "category does not exist"},
 		{"fk_book_authors_author", errorOf(store.CreateBook(ctx, newBook("New", ref(ann.ID), ref(unknown)))), reference, "author does not exist"},
@@ -465,7 +468,7 @@ func TestErrorsForTheClient(t *testing.T) {
 		{"chk_copies_status", errorOf(store.CreateCopy(ctx, model.Copy{BookID: book.ID, InventoryNo: "NEW", Status: "broken"})), invalid, "status must be one of available, lost, damaged"},
 		{"chk_users_role", errorOf(store.UpdateRole(ctx, reader.ID, "Admin")), invalid, "role must be one of reader, librarian, admin"},
 		{"chk_loans_due_after_loan", errorOf(store.CreateLoan(ctx, free.ID, reader.ID, yesterday)), invalid, doesNotFit},
-		{"long text", errorOf(store.CreateUser(ctx, model.User{Email: strings.Repeat("x", 256)})), invalid, doesNotFit},
+		{"long text", errorOf(store.CreateUser(ctx, model.User{Email: strings.Repeat("x", 256), Role: model.RoleReader})), invalid, doesNotFit},
 		{"null character", errorOf(store.Books(ctx, repository.BookFilter{Search: "a\x00b", Limit: 1})), invalid, doesNotFit},
 
 		// Every write checks the rules of the model, so no handler can forget them.
@@ -604,6 +607,20 @@ func TestChangesAtTheSameMoment(t *testing.T) {
 			t.Fatalf("the last admin is %+v, %v", user, err)
 		}
 	})
+	// An admin resets the password because a stranger knows it. A change by the stranger at the
+	// same moment must not undo the reset.
+	t.Run("two new passwords of an account", func(t *testing.T) {
+		user := mustUser(t, store, "fay@example.com", model.RoleReader)
+		set := func(hash string) func(*repository.Store) error {
+			return func(store *repository.Store) error { return errorOf(store.SetPassword(ctx, user, hash)) }
+		}
+		if err := overlap(t, db, set("reset"), set("change")); !errors.Is(err, repository.ErrConflict) {
+			t.Fatalf("the second password: got %v, want ErrConflict", err)
+		}
+		if got, err := store.User(ctx, user.ID); err != nil || got.PasswordHash != "reset" || got.SessionVersion != user.SessionVersion+1 {
+			t.Fatalf("the account is %+v, %v; want the first password and one new session version", got, err)
+		}
+	})
 	// Every change locks several accounts. Without one order for all of them, two changes
 	// can wait for each other: a deadlock.
 	t.Run("many changes of roles", func(t *testing.T) {
@@ -624,4 +641,17 @@ func TestChangesAtTheSameMoment(t *testing.T) {
 		}
 		workers.Wait()
 	})
+}
+
+// An older server does not know the schema of a newer database, so it must not start there.
+func TestRunMigrationsRefusesANewerDatabase(t *testing.T) {
+	db := testdb.Schema(t)
+	var schema string
+	if err := db.Raw("UPDATE schema_migrations SET version = 999 RETURNING current_schema()").Scan(&schema).Error; err != nil {
+		t.Fatal(err)
+	}
+	err := repository.RunMigrations(os.Getenv("TEST_DATABASE_URL") + "&search_path=" + schema)
+	if err == nil || !strings.Contains(err.Error(), "999") {
+		t.Fatalf("got %v, want an error that names version 999", err)
+	}
 }

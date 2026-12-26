@@ -54,18 +54,14 @@ func Recovery() gin.HandlerFunc {
 }
 
 // CORS allows any origin and answers preflight requests with 204.
-func CORS() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		header := c.Writer.Header()
-		header.Set("Access-Control-Allow-Origin", "*")
-		header.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		header.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		header.Set("Access-Control-Max-Age", "86400")
+func CORS(c *gin.Context) {
+	header := c.Writer.Header()
+	header.Set("Access-Control-Allow-Origin", "*")
+	header.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	header.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	header.Set("Access-Control-Max-Age", "86400")
 
-		if c.Request.Method == http.MethodOptions {
-			c.AbortWithStatus(http.StatusNoContent)
-			return
-		}
-		c.Next()
+	if c.Request.Method == http.MethodOptions {
+		c.AbortWithStatus(http.StatusNoContent)
 	}
 }

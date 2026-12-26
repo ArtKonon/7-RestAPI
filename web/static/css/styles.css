@@ -255,13 +255,8 @@ p {
 
 .form-actions {
   display: flex;
-  justify-content: flex-end;
   gap: 12px;
   margin-top: 20px;
-}
-
-.form-actions.left {
-  justify-content: flex-start;
 }
 
 .main-nav {
@@ -278,8 +273,6 @@ p {
   align-items: center;
   gap: 10px;
   margin: 0;
-  color: var(--muted);
-  font-weight: 600;
 }
 
 .nav-links {

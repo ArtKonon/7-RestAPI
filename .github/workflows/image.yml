@@ -92,7 +92,8 @@ jobs:
           cache-to: type=gha,mode=max
 
       # The tests run the source code. This step runs the image itself, so it finds what
-      # they cannot: a missing migration, a wrong path, a binary that does not start.
+      # they cannot: a wrong path, a file that is not in the binary, a binary that does not
+      # start.
       - name: Check the image
         run: |
           docker run -d --name app --network host \

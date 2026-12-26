@@ -10,8 +10,8 @@ import (
 // Author is a row of the authors table. Names are not unique: two authors may share one.
 // Books is filled only by the author list of the web catalog.
 type Author struct {
-	ID        int       `json:"id" gorm:"primaryKey"`
-	FullName  string    `json:"full_name" gorm:"not null"`
+	ID        int       `json:"id"`
+	FullName  string    `json:"full_name"`
 	Bio       *string   `json:"bio"`
 	Books     []Book    `json:"-" gorm:"many2many:book_authors"`
 	CreatedAt time.Time `json:"created_at"`

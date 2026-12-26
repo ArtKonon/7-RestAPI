@@ -85,7 +85,7 @@ func TestLinksLeadToEveryPage(t *testing.T) {
 	link := regexp.MustCompile(`(?:href|src)="(/[^"#]*)`)
 	for token, pages := range map[string][]string{
 		"":        {"/books", "/authors", "/login", "/register", "/static/js/forms.js", "/static/css/styles.css"},
-		librarian: {"/books", "/authors", "/books/new", "/books/1/edit", "/authors/1/edit"},
+		librarian: {"/books", "/authors", "/books/new", "/books/1/edit", "/authors/1/edit", "/account"},
 	} {
 		opened := map[string]bool{}
 		for links := []string{"/"}; len(links) > 0; links = links[1:] {
@@ -122,6 +122,7 @@ func TestFormsSendWhatTheServerReads(t *testing.T) {
 		{librarian, "/books/new", "Create book", "/books", "author=&category=&isbn=&price=&status=available&title="},
 		{librarian, "/books/1/edit", "Edit book", "/books/1", "author=Author+001&category=Fiction&isbn=Book+001&price=&status=available&title=Book+001"},
 		{librarian, "/authors/1/edit", "Edit author", "/authors/1", "bio=&name=Author+001"},
+		{librarian, "/account", "Your account", "/account", "current_password=&password=&password_confirm="},
 	} {
 		page := p.open(form.token, form.path).Body.String()
 		if fields := filled(page).Encode(); fields != form.fields {
@@ -267,9 +268,7 @@ func TestFormsShowValuesTheDatabaseRejects(t *testing.T) {
 		"ALTER TABLE books ADD CHECK (title <> 'Forbidden')",
 		"ALTER TABLE authors ADD CHECK (full_name <> 'Forbidden')",
 	} {
-		if err := p.db.Exec(rule).Error; err != nil {
-			t.Fatalf("%s: %v", rule, err)
-		}
+		p.exec(rule)
 	}
 	for name, res := range map[string]*httptest.ResponseRecorder{
 		"book":   p.submit(librarian, "/books", bookForm("Forbidden", "1", "Author 001")),
@@ -287,11 +286,6 @@ func TestFormsShowValuesTheDatabaseRejects(t *testing.T) {
 func TestPagesHideDatabaseErrors(t *testing.T) {
 	log := requestLog(t)
 	p, librarian := newLibrary(t, 1)
-	run := func(sql string) {
-		if err := p.db.Exec(sql).Error; err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-	}
 	check := func(name string, res *httptest.ResponseRecorder, status int, wants ...string) {
 		body := res.Body.String()
 		for _, want := range wants {
@@ -307,9 +301,10 @@ func TestPagesHideDatabaseErrors(t *testing.T) {
 	const failure = "The server could not complete the request. Try again."
 
 	// The store can still read, but every save fails.
-	run(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE ''broken''; END';
+	p.exec(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE ''broken''; END';
 		CREATE TRIGGER refuse BEFORE INSERT OR UPDATE ON books EXECUTE FUNCTION refuse();
-		CREATE TRIGGER refuse BEFORE INSERT OR UPDATE ON authors EXECUTE FUNCTION refuse()`)
+		CREATE TRIGGER refuse BEFORE INSERT OR UPDATE ON authors EXECUTE FUNCTION refuse();
+		CREATE TRIGGER refuse BEFORE UPDATE ON users EXECUTE FUNCTION refuse()`)
 	for path, form := range map[string]url.Values{
 		"/books":     bookForm("Typed", "1", "Author 001"),
 		"/books/1":   bookForm("Typed", "1", "Author 001"),
@@ -317,8 +312,9 @@ func TestPagesHideDatabaseErrors(t *testing.T) {
 	} {
 		check("save "+path, p.submit(librarian, path, form), http.StatusInternalServerError, failure, `value="Typed"`)
 	}
+	check("save a password", p.submit(librarian, "/account", passwordForm(password, "another password", "another password")), http.StatusInternalServerError, failure, `action="/account"`)
 
-	run("DROP TABLE books, authors, categories CASCADE")
+	p.exec("DROP TABLE books, authors, categories CASCADE")
 	for _, path := range []string{"/books", "/authors", "/books/1/edit", "/authors/1/edit"} {
 		check(path, p.open(librarian, path), http.StatusInternalServerError, failure)
 	}
@@ -327,7 +323,7 @@ func TestPagesHideDatabaseErrors(t *testing.T) {
 
 	// The server cannot tell who the user is. It must not send a librarian to the sign-in
 	// form, and it must not go on without the user.
-	run("DROP TABLE users CASCADE")
+	p.exec("DROP TABLE users CASCADE")
 	remove := httptest.NewRequest(http.MethodDelete, "/books/1", nil)
 	remove.Header.Set("HX-Request", "true")
 	for name, send := range map[string]func() *httptest.ResponseRecorder{
@@ -343,6 +339,7 @@ func TestPagesHideDatabaseErrors(t *testing.T) {
 		}
 		check(name, res, http.StatusInternalServerError, failure)
 	}
+	check("sign out", p.submit(librarian, "/logout", nil), http.StatusInternalServerError, "You are signed out in this browser.")
 	typed := `value="typed@example.com"`
 	check("register", p.submit("", "/register", registrationForm("typed@example.com", password, password, "")), http.StatusInternalServerError, failure, typed)
 	for range auth.SignInFailuresPerAccount + 1 { // it says nothing about the password, so it does not count
@@ -614,7 +611,7 @@ func TestHTMXGetsTheSamePagesAsABrowser(t *testing.T) {
 	public := []string{"/", "/books", "/books?q=001", "/authors", "/authors?q=001", "/login", "/register"}
 	for token, paths := range map[string][]string{
 		"":        public,
-		librarian: append(public, "/books/new", "/books/1/edit", "/authors/1/edit"),
+		librarian: append(public, "/books/new", "/books/1/edit", "/authors/1/edit", "/account"),
 	} {
 		for _, path := range paths {
 			want := clock.ReplaceAllString(p.open(token, path).Body.String(), "")

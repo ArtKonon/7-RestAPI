@@ -15,10 +15,6 @@ import (
 	"libratrack/internal/repository"
 )
 
-// migrations is relative to the folder of the package under test: go test runs there.
-// Every package that uses testdb is two levels below the project root.
-const migrations = "../../migrations"
-
 // shared is the pool of one test binary, opened by the first test that needs it.
 var shared = sync.OnceValues(func() (*gorm.DB, error) {
 	return open(os.Getenv("TEST_DATABASE_URL"))
@@ -26,7 +22,7 @@ var shared = sync.OnceValues(func() (*gorm.DB, error) {
 
 // open applies the SQL migrations, exactly as the server does, and connects.
 func open(address string) (*gorm.DB, error) {
-	if err := repository.RunMigrations(address, migrations); err != nil {
+	if err := repository.RunMigrations(address); err != nil {
 		return nil, err
 	}
 	return repository.NewDB(address, "warn")

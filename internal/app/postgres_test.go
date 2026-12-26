@@ -51,7 +51,10 @@ func TestAccessToEveryRoute(t *testing.T) {
 		"GET /api/v1/authors":                byAnyone,
 		"GET /api/v1/authors/:id":            byAnyone,
 
-		"GET /api/v1/me/loans": byReader,
+		"GET /account":            byReader,
+		"POST /account":           byReader,
+		"GET /api/v1/me/loans":    byReader,
+		"PUT /api/v1/me/password": byReader,
 
 		"GET /books/new":        byLibrarian,
 		"GET /books/:id/edit":   byLibrarian,
@@ -71,8 +74,9 @@ func TestAccessToEveryRoute(t *testing.T) {
 		"POST /api/v1/loans":            byLibrarian,
 		"POST /api/v1/loans/:id/return": byLibrarian,
 
-		"GET /api/v1/users":          byAdmin,
-		"PUT /api/v1/users/:id/role": byAdmin,
+		"GET /api/v1/users":                     byAdmin,
+		"PUT /api/v1/users/:id/role":            byAdmin,
+		"POST /api/v1/users/:id/reset-password": byAdmin,
 	}
 
 	p := newProduct(t)
@@ -103,6 +107,7 @@ func TestAccessToEveryRoute(t *testing.T) {
 			}
 			status[level] = p.browse(token, req).Code
 		}
+		p.exec("UPDATE users SET session_version = 0") // POST /logout ended the tokens, the next routes need them
 		for level, got := range status {
 			var ok bool
 			switch {

@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"slices"
 
 	"gorm.io/gorm"
 
@@ -31,6 +30,22 @@ func (s *Store) Users(ctx context.Context) ([]model.User, error) {
 	return all[model.User](s.db.WithContext(ctx).Order("id"))
 }
 
+// SetPassword stores the hash of a new password and ends every sign-in of the account. user is
+// the account as the caller has read it. If its session version has changed since then, the
+// call stores nothing (ErrConflict): it must not undo a reset that came in between.
+func (s *Store) SetPassword(ctx context.Context, user model.User, hash string) (model.User, error) {
+	return one[model.User](s.db.WithContext(ctx).Raw(`UPDATE users
+		SET password_hash = ?, session_version = session_version + 1
+		WHERE id = ? AND session_version = ? RETURNING *`, hash, user.ID, user.SessionVersion),
+		clientError{ErrConflict, "the account has changed at the same moment. Try again"})
+}
+
+// EndSessions ends every sign-in of an account that still has this session version.
+func (s *Store) EndSessions(ctx context.Context, id, version int) error {
+	return s.db.WithContext(ctx).Exec(`UPDATE users SET session_version = session_version + 1
+		WHERE id = ? AND session_version = ?`, id, version).Error
+}
+
 // UpdateRole changes the role of an account. The last admin keeps the role (ErrConflict):
 // without an admin nobody could manage the roles.
 func (s *Store) UpdateRole(ctx context.Context, id int, role string) (model.User, error) {
@@ -38,16 +53,16 @@ func (s *Store) UpdateRole(ctx context.Context, id int, role string) (model.User
 		// Lock this account and every admin. Of two admins who demote each other at the same
 		// moment, the second one waits here and then finds no other admin. Every change locks
 		// in the order of the ids, so two changes never wait for each other.
-		var locked []int
-		err := tx.Model(&model.User{}).Clauses(forUpdate).
-			Where("id = ? OR role = ?", id, model.RoleAdmin).Order("id").Pluck("id", &locked).Error
+		var locked []model.User
+		err := tx.Clauses(forUpdate).Where("id = ? OR role = ?", id, model.RoleAdmin).Order("id").Find(&locked).Error
 		if err != nil {
 			return err
 		}
 		if err := tx.Model(&model.User{}).Where("id = ?", id).Update("role", role).Error; err != nil {
 			return err
 		}
-		if role != model.RoleAdmin && slices.Equal(locked, []int{id}) {
+		lastAdmin := len(locked) == 1 && locked[0].ID == id && locked[0].Role == model.RoleAdmin
+		if lastAdmin && role != model.RoleAdmin {
 			return clientError{ErrConflict, "this is the last administrator, make another account admin first"}
 		}
 		return nil

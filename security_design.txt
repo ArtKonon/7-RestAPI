@@ -1,7 +1,7 @@
 LibraTrack Security Design
 
 This file describes the access rules of the server started with `go run ./cmd/api`.
-Known gaps and their status are in security_audit.md.
+Known gaps are in security_audit.md and docs/code-review.md.
 
 Roles
 - visitor (no account): reads the catalog.
@@ -9,12 +9,17 @@ Roles
 - librarian: changes the catalog (books, copies, categories, authors), lends and
   takes back copies, sees all loans with the emails of the readers. A librarian lends
   by email and has no access to the list of accounts.
-- admin: a librarian's rights plus the list of accounts and role changes.
+- admin: a librarian's rights plus the list of accounts, role changes and password
+  resets.
+- Every account can change its password.
 - The first admin comes from ADMIN_EMAIL (and ADMIN_PASSWORD) at startup. An existing
   account gets the role only if ADMIN_PASSWORD is its password; otherwise the server
   does not start. With ADMIN_EMAIL alone the account gets the role, and the log names it.
 - ADMIN_PASSWORD never changes the password of an existing account. If it is not the
-  password of the admin account, the server logs a warning.
+  password of the admin account, the server logs a warning. The admin changes the
+  password at /account.
+- The only admin lost the password: start the server with another ADMIN_EMAIL and an
+  ADMIN_PASSWORD. This new admin resets the password of the old one.
 - Only an admin gives another role, through PUT /api/v1/users/{id}/role. The last admin
   cannot lose the role (409), also when two admins demote each other at once.
 
@@ -26,6 +31,7 @@ Public
 
 Any signed-in account
 - GET  /me/loans
+- PUT  /me/password
 
 Librarian or admin
 - POST   /books, /books/{id}/copies, /categories, /authors
@@ -37,6 +43,7 @@ Librarian or admin
 Admin only
 - GET  /users
 - PUT  /users/{id}/role
+- POST /users/{id}/reset-password
 
 Web access matrix
 Public
@@ -44,12 +51,16 @@ Public
   /health
 - POST /login, /register, /logout
 
+Any signed-in account
+- GET  /account
+- POST /account
+- A visitor is sent to /login (htmx: HX-Redirect).
+
 Librarian or admin
 - GET    /books/new, /books/{id}/edit, /authors/{id}/edit
 - POST   /books, /books/{id}, /authors/{id}
 - DELETE /books/{id}
-- A visitor without a session is sent to /login (htmx: HX-Redirect). A signed-in
-  reader gets 403.
+- A visitor is sent to /login here too. A signed-in reader gets 403.
 - The form of an id that no record has gives 404, also when the id is not a number.
 
 GET /clock answers with the time only. It reads neither the session nor the database.
@@ -60,14 +71,23 @@ table. A route that is not in the table fails the test.
 
 API authentication
 - POST /auth/login returns a JWT signed with HS256 by JWT_SECRET. The token holds the
-  user id, iat, nbf and exp (24 hours). It holds no role.
+  user id, the session version of the account, iat, nbf and exp (24 hours). It holds no
+  role.
 - AuthMiddleware reads "Authorization: Bearer <token>", accepts only HS256 and
   requires exp. Then it loads the account of the token from the database (one query
-  by primary key) and stores its id and role in the Gin context. A removed account
-  gets 401. RequireRole runs after it: 401 without a valid token, 403 for a role that
-  is not allowed.
-- The role is read from the database on every request, so a role change or a removed
-  account takes effect at once.
+  by primary key) and stores its id, email and role in the Gin context. RequireRole runs
+  after it and answers 403 for a role that is not allowed.
+- AuthMiddleware answers 401 when the token is missing, not valid or expired, when the
+  account is gone, and when the session version of the token is not the one of the account.
+- The session version (users.session_version) goes up by 1 at a sign-out, a change of the
+  password and a reset. This ends every earlier token and cookie of the account. A role
+  change does not raise it. A token from before migration 000007 has no version and counts
+  as version 0.
+- The account is read on every request, so a role change, a removed account or a new
+  session version takes effect at once.
+- There is no table of sessions, so one browser or one API client cannot be signed out
+  alone. The API has no sign-out request: a sign-out in the browser or a new password ends
+  the API tokens too.
 
 Web sessions
 - The sign-in form at /login sets the cookie libratrack_session: a JWT like the API
@@ -75,10 +95,14 @@ Web sessions
 - Cookie flags: HttpOnly, SameSite=Lax, Path=/, Secure when the request came over
   HTTPS (directly or with X-Forwarded-Proto: https).
 - The role is read from the database on every request, so a role change or a removed
-  account takes effect at once. A user whose session is not valid counts as a visitor.
-  When the database fails, a request with a session gets 500, as in the API.
-- Sign-out is a POST that deletes the cookie. It does not read the session, so it also
-  works when the database fails.
+  account takes effect at once. A user whose session is not valid or has ended counts as a
+  visitor. When the database fails, a request with a session gets 500, as in the API.
+- Sign-out is a POST. It ends every sign-in of the account, also when the user closes the
+  browser before the answer comes. The answer always deletes the cookie of this browser.
+  When the database fails, the other sign-ins stay: the answer is 500 and tells the user to
+  sign in and sign out again.
+- A cookie that no longer works ends nothing, so an old copy of it cannot sign the user
+  out again.
 
 Request forgery and redirects
 - Every page goes through http.CrossOriginProtection: a cross-site POST, PUT or
@@ -104,6 +128,23 @@ Passwords and sign-in
   Retry-After. Only attempts that reach the password hash count (a new account or a
   taken email). A malformed email or a password of a wrong length gets 422 before the
   limit is checked, so it does not count.
+- A change of the password (PUT /me/password or the form at /account) needs the current
+  password, so a stolen token of a reader or librarian is not enough to take the account
+  over. A wrong one gives 422 and not 401, because the token still works. It counts as a
+  failed sign-in, with the same limits: then the right password gets 429 too. A new
+  password of a wrong length gets 422 before the limit is checked, so it does not count.
+- A stolen token of an admin is enough to reset every password, also the one of this admin.
+  Another ADMIN_EMAIL gives the control back (see Roles).
+- The change ends every earlier sign-in of the account. The client that sent it gets a new
+  token (API) or a new cookie (web).
+- A reset (POST /users/{id}/reset-password) gives the account a temporary password: 12
+  random characters, 60 bits. Only the answer to the admin shows it; the database keeps
+  its hash. The server does not force the reader to change it: it works until then, and the
+  admin knows it. The reset does not clear the failed sign-ins, so after 5 of them the
+  reader still waits up to 15 minutes.
+- A change and a reset store the new hash only while the session version is the one that
+  they have read. After another change, a reset or a sign-out in between they get 409 and
+  store nothing. So a change cannot undo a reset.
 - An attempt takes its place in the limit before the password is checked, so parallel
   requests cannot get around it. A sign-in that the server could not check is free.
 - The client address is the peer address. X-Forwarded-For counts only from proxies
@@ -131,8 +172,10 @@ Input and data protection
 DTO and mass-assignment controls
 - Registration and sign-in read only the email and the password from the body; a role in
   the body is ignored.
-- PasswordHash has json:"-", so no response holds it. An account in a response has the id,
-  the email, the role and two dates.
+- A change of the password reads only the two passwords from the body. The account comes
+  from the token.
+- PasswordHash and SessionVersion have json:"-", so no response holds them. An account in a
+  response has the id, the email, the role and two dates.
 - Book, copy, category and author writes decode into request types, not into the
   database models.
 
@@ -150,6 +193,9 @@ Browser protections (every response)
   page uses inline scripts, event handlers or style attributes.
 - htmx keeps no copies of visited pages in localStorage. They would hold the email of
   the user after signing out.
+- forms.js clears the password fields when the user leaves a page, so the Back button does
+  not bring back a typed password. The browser can still show the last pages from its
+  memory, with the email of the user.
 - Swagger UI does not store the bearer token: a reload of the page forgets it.
 - HSTS is not set by the application: the HTTPS proxy in front of it should send it.
 
@@ -164,10 +210,10 @@ Secrets and configuration
 
 Logging and errors
 - The request log holds method, path, status, latency, client address, user agent and
-  the reason of a server error. Request bodies, and so passwords, are never logged. Query
-  strings are not logged either: they hold searches and the email filter of the loan
-  list. The path is logged as it was sent (escaped), so it cannot start a new line.
-  /clock is not logged.
+  the reason of a server error. The bodies of requests and answers, and so passwords, are
+  never logged. Query strings are not logged either: they hold searches and the email
+  filter of the loan list. The path is logged as it was sent (escaped), so it cannot start
+  a new line. /clock is not logged.
 - The SQL log shows the queries without the values, so it holds no emails and no
   password hashes.
 - A panic gives a generic 500; the details go only to the log, without the headers of

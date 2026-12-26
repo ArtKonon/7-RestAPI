@@ -41,7 +41,7 @@ func errorCode(t *testing.T, res *httptest.ResponseRecorder) string {
 
 func flatRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
-	h := NewFlatBookHandler()
+	h := &FlatBookHandler{}
 	router := gin.New()
 	router.POST("/books", h.Create)
 	router.GET("/books", h.List)

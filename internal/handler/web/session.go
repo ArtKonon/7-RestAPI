@@ -29,10 +29,7 @@ const (
 // Session is middleware that finds out who sends the request. The session cookie holds the
 // same kind of token as the API uses. Without a valid one the user is a visitor.
 func (h *Handler) Session(c *gin.Context) {
-	token, err := c.Cookie(sessionCookieName)
-	if err != nil {
-		return
-	}
+	token, _ := c.Cookie(sessionCookieName)
 	user, err := h.Auth.UserByToken(c.Request.Context(), token)
 	if errors.Is(err, auth.ErrUnauthorized) {
 		return
@@ -52,19 +49,12 @@ func viewer(c *gin.Context) templates.Viewer {
 	return viewer
 }
 
-// RequireEditor is middleware that lets only librarians and admins through. A visitor
-// without a session is sent to the sign-in page; a signed-in reader gets 403.
-func RequireEditor(c *gin.Context) {
-	viewer := viewer(c)
-	if viewer.CanEdit() {
+// RequireSignIn is middleware that sends a visitor to the sign-in page.
+func RequireSignIn(c *gin.Context) {
+	if viewer(c).SignedIn() {
 		return
 	}
 	c.Abort()
-	if viewer.SignedIn() {
-		c.String(http.StatusForbidden, "Your account cannot change the catalog. Ask an administrator for the librarian role.")
-		return
-	}
-
 	target := "/login"
 	if c.Request.Method == http.MethodGet {
 		target += "?next=" + url.QueryEscape(c.Request.URL.RequestURI())
@@ -76,6 +66,15 @@ func RequireEditor(c *gin.Context) {
 		return
 	}
 	c.Redirect(http.StatusSeeOther, target)
+}
+
+// RequireEditor is middleware that lets only librarians and admins through; a reader gets
+// 403. It runs after RequireSignIn.
+func RequireEditor(c *gin.Context) {
+	if !viewer(c).CanEdit() {
+		c.Abort()
+		c.String(http.StatusForbidden, "Your account cannot change the catalog. Ask an administrator for the librarian role.")
+	}
 }
 
 // LoginPage handles GET /login?next=.
@@ -97,10 +96,17 @@ func (h *Handler) Login(c *gin.Context) {
 	h.startSession(c, user, form.Next)
 }
 
-// Logout handles POST /logout. It is a POST, so another site cannot sign a user out
-// with a link or an image.
+// Logout handles POST /logout. It ends every sign-in of the account, not only this one. This
+// browser always forgets the session, also when the database fails: the user may leave the
+// computer. It is a POST, so another site cannot sign a user out with a link or an image.
 func (h *Handler) Logout(c *gin.Context) {
 	setSessionCookie(c, "", -1)
+	token, _ := c.Cookie(sessionCookieName)
+	if err := h.Auth.SignOut(c.Request.Context(), token); err != nil {
+		_, status := explain(c, err)
+		c.String(status, "You are signed out in this browser. The server could not end your other sign-ins: sign in and sign out again.")
+		return
+	}
 	c.Redirect(http.StatusSeeOther, defaultNext)
 }
 

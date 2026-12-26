@@ -51,10 +51,16 @@ func newProductWithoutDB(t *testing.T) product {
 func newEmptyProduct(t *testing.T) product {
 	t.Helper()
 	p := newProduct(t)
-	if err := p.db.Exec("TRUNCATE books, authors, categories RESTART IDENTITY CASCADE").Error; err != nil {
-		t.Fatalf("delete the demo data: %v", err)
-	}
+	p.exec("TRUNCATE books, authors, categories RESTART IDENTITY CASCADE")
 	return p
+}
+
+// exec runs SQL that prepares or breaks the database.
+func (p product) exec(sql string) {
+	p.t.Helper()
+	if err := p.db.Exec(sql).Error; err != nil {
+		p.t.Fatalf("%s: %v", sql, err)
+	}
 }
 
 // password is the password of every account that the tests create.

@@ -11,7 +11,7 @@ type BookForm struct {
 	ID       int // 0 is a new book
 	Title    string
 	ISBN     string
-	Authors  string // one name on each line
+	Authors  string // one name on each line, because a comma can be a part of a name ("King, Stephen")
 	Category string
 	Status   string
 	Price    string
@@ -78,7 +78,7 @@ templ BooksPage(books []model.Book, list List, viewer Viewer) {
 						<tr id={ BookRowID(book.ID) }>
 							<td>{ book.Title }</td>
 							<td>{ book.ISBN }</td>
-							<td>{ book.AuthorNames() }</td>
+							<td>{ book.AuthorNames(", ") }</td>
 							<td>{ book.Category.Name }</td>
 							<td>{ statusLabel(book.Status) }</td>
 							<td>{ book.PriceText() }</td>
@@ -153,7 +153,7 @@ templ BookFormPage(form BookForm, problem string, viewer Viewer) {
 					<input id="price" name="price" type="number" min="0" max="99999999.99" step="0.01" inputmode="decimal" value={ form.Price }/>
 				</div>
 			</div>
-			<div class="form-actions left">
+			<div class="form-actions">
 				<a class="button secondary" href="/books">Back to list</a>
 				<button class="button primary" type="submit">Save</button>
 			</div>

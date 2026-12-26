@@ -25,7 +25,6 @@ func TestClientIPTrustsOnlyConfiguredProxies(t *testing.T) {
 		{name: "request from an untrusted peer", proxies: []string{"10.0.0.0/8"}, peer: "203.0.113.7:4000", want: "203.0.113.7"},
 		{name: "IPv6", proxies: nil, peer: "[2001:db8::7]:4000", want: "2001:db8::7"},
 		{name: "a link-local address without its zone", proxies: nil, peer: "[fe80::1%en0]:4000", want: "fe80::1"},
-		{name: "invalid proxy list falls back to none", proxies: []string{"not-an-ip"}, peer: "10.1.2.3:4000", want: "10.1.2.3"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

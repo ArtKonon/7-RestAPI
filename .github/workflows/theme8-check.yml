@@ -271,7 +271,7 @@ jobs:
           # random and only for this run.
           export ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD="$(openssl rand -hex 16)"
           JWT_SECRET="$(openssl rand -hex 32)" \
-            DATABASE_URL="$APP_URL" MIGRATIONS_PATH=migrations PORT=8080 ./bin/api > app.log 2>&1 &
+            DATABASE_URL="$APP_URL" PORT=8080 ./bin/api > app.log 2>&1 &
           echo $! > app.pid
           trap 'kill $(cat app.pid) 2>/dev/null || true' EXIT
 

@@ -9,12 +9,14 @@ const (
 	RoleAdmin     = "admin"
 )
 
-// User is an account. PasswordHash is never serialized.
+// User is an account. PasswordHash and SessionVersion are never serialized. A new session
+// version ends every sign-in of the account, because each token holds the version of its time.
 type User struct {
-	ID           int       `json:"id" gorm:"primaryKey"`
-	Email        string    `json:"email" gorm:"not null"`
-	PasswordHash string    `json:"-" gorm:"column:password_hash;not null"`
-	Role         string    `json:"role" gorm:"not null;default:reader"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID             int       `json:"id"`
+	Email          string    `json:"email"`
+	PasswordHash   string    `json:"-"`
+	SessionVersion int       `json:"-"`
+	Role           string    `json:"role"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }

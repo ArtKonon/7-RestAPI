@@ -50,7 +50,7 @@ func (h *Handler) EditBookPage(c *gin.Context) {
 		ID:       book.ID,
 		Title:    book.Title,
 		ISBN:     book.ISBN,
-		Authors:  authorLines(book),
+		Authors:  book.AuthorNames("\n"),
 		Category: book.Category.Name,
 		Status:   book.Status,
 		Price:    book.PriceText(),
@@ -123,20 +123,10 @@ func applyBookForm(book model.Book, form templates.BookForm) model.Book {
 	if form.Category != book.Category.Name {
 		book.CategoryID, book.Category = 0, model.Category{Name: form.Category}
 	}
-	if form.Authors != authorLines(book) {
+	if form.Authors != book.AuthorNames("\n") {
 		book.Authors = parseAuthors(form.Authors, book.Authors)
 	}
 	return book
-}
-
-// authorLines returns the author names as the form shows them: one on each line. A comma
-// cannot separate them, because it is a normal part of a name ("King, Stephen").
-func authorLines(book model.Book) string {
-	names := make([]string, 0, len(book.Authors))
-	for _, author := range book.Authors {
-		names = append(names, author.FullName)
-	}
-	return strings.Join(names, "\n")
 }
 
 // parseAuthors returns the author on each line of text. One who is in current already

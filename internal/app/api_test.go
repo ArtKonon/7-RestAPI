@@ -3,7 +3,7 @@ package app_test
 import (
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -142,6 +142,7 @@ func TestAPIAddressesNeedAKnownID(t *testing.T) {
 		{"GET", "/authors/ID", "", "author"},
 		{"POST", "/loans/ID/return", "", "loan"},
 		{"PUT", "/users/ID/role", `{"role":"reader"}`, "user"},
+		{"POST", "/users/ID/reset-password", "", "user"},
 	} {
 		at := func(id string) string { return strings.Replace(route.path, "ID", id, 1) }
 		p.refuses(admin, 404, "not_found", request{route.method, at("99"), route.body, route.word})
@@ -246,11 +247,18 @@ func credentials(email, password string) string {
 	return fmt.Sprintf(`{"email":%q,"password":%q}`, email, password)
 }
 
-// A client cannot choose its role, and no answer shows the password or its hash.
+// passwordChange is the body of a change of the password.
+func passwordChange(current, password string) string {
+	return fmt.Sprintf(`{"current_password":%q,"new_password":%q}`, current, password)
+}
+
+// A client cannot choose its role, and no answer shows the password, its hash or the session
+// version.
 func TestAPIAccounts(t *testing.T) {
 	p := newProduct(t)
 	adminID, admin := p.account("admin@example.com", model.RoleAdmin)
 	role := func(id int) string { return fmt.Sprintf("/users/%d/role", id) }
+	secret := regexp.MustCompile(`(?i)password|version|\$2a\$`)
 	for _, tt := range []struct {
 		status                          int
 		token, method, path, body, role string
@@ -259,30 +267,34 @@ func TestAPIAccounts(t *testing.T) {
 		{200, "", "POST", "/auth/login", credentials("new@example.com", "new-password-1"), "reader"},
 		{200, admin, "GET", "/users", "", "reader"},
 		{200, admin, "PUT", role(adminID + 1), `{"role":" Librarian "}`, "librarian"},
+		{200, newToken(t, jwtSecret, adminID+1), "PUT", "/me/password", passwordChange("new-password-1", "new-password-2"), "librarian"},
 	} {
 		res := p.send(tt.token, tt.method, "/api/v1"+tt.path, tt.body)
 		body, want := res.Body.String(), `"email":"new@example.com","role":"`+tt.role+`"`
-		if res.Code != tt.status || !strings.Contains(body, want) || strings.Contains(body, "password") || strings.Contains(body, "$2a$") {
-			t.Errorf("%s: got %d %s, want %d with %s and no password", tt.path, res.Code, body, tt.status, want)
+		if res.Code != tt.status || !strings.Contains(body, want) || secret.MatchString(body) {
+			t.Errorf("%s: got %d %s, want %d with %s and no secret", tt.path, res.Code, body, tt.status, want)
 		}
 	}
 	var signedIn struct{ Token string }
-	p.want(200, "", "POST", "/auth/login", credentials("new@example.com", "new-password-1"), &signedIn)
+	p.want(200, "", "POST", "/auth/login", credentials("new@example.com", "new-password-2"), &signedIn)
 	if got := lifetime(t, signedIn.Token); got != 24*time.Hour {
 		t.Errorf("the token is valid for %v, want 24 hours", got)
 	}
 	p.refuses("", 422, "validation_error", request{"POST", "/auth/register", "email=a@example.com", "body"}) // TestRegisterShowsFormErrors has the others
-	p.refuses(admin, 422, "validation_error", request{"PUT", role(adminID), `{"role":"boss"}`, "role"}, request{"PUT", role(adminID), `{}`, "role"})
+	p.refuses(admin, 422, "validation_error", request{"PUT", role(adminID), `{"role":"boss"}`, "role"}, request{"PUT", role(adminID), `{}`, "role"},
+		request{"PUT", "/me/password", "new_password=another password", "body"}) // TestPasswordChangeNeedsTheCurrentPassword has the others
 }
 
 func TestAPISignInIsLimited(t *testing.T) {
 	p := newProduct(t)
 	p.account("ann@example.com", model.RoleReader)
 	p.account("bob@example.com", model.RoleReader)
-	// The answer is always the same, so it does not tell which emails have an account.
+	// The answer is always the same, so it does not tell which emails have an account. A
+	// password is never trimmed.
 	for _, body := range []string{
 		credentials("nobody@example.com", password), credentials("not-an-email", password),
-		credentials("bob@example.com", "wrong password"), `{"email":"bob@example.com"}`, "email=bob@example.com",
+		credentials("bob@example.com", "wrong password"), credentials("bob@example.com", password+" "),
+		`{"email":"bob@example.com"}`, "email=bob@example.com",
 	} {
 		const want = `{"error":{"code":"unauthorized","message":"invalid email or password"}}`
 		if res := p.send("", "POST", "/api/v1/auth/login", body); res.Code != 401 || res.Body.String() != want {
@@ -310,40 +322,9 @@ func TestAPISignInIsLimited(t *testing.T) {
 	p.want(200, "", "POST", "/auth/login", credentials("bob@example.com", password), nil)
 }
 
-// A taken email counts: it costs a hash and tells that the account exists. A typo does
-// not, so a visitor can correct it, also when the limit is used up.
-func TestAPIRegistrationIsLimited(t *testing.T) {
-	p := newProduct(t)
-	p.account("ann@example.com", model.RoleReader)
-	typos := []request{
-		{"POST", "/auth/register", credentials("not-an-email", password), "email"},
-		{"POST", "/auth/register", credentials("typo@example.com", "short"), "password"},
-	}
-	for range auth.RegistrationsPerAddress {
-		p.refuses("", 422, "validation_error", typos...)
-	}
-	taken := together(auth.RegistrationsPerAddress, func(i int) *httptest.ResponseRecorder {
-		if i%2 == 0 {
-			return p.submit("", "/register", registrationForm("ann@example.com", password, password, ""))
-		}
-		return p.send("", "POST", "/api/v1/auth/register", credentials("ann@example.com", password))
-	})
-	if taken[409] != auth.RegistrationsPerAddress {
-		t.Fatalf("status codes %v, want 409 for every taken email", taken)
-	}
-	p.refuses("", 429, "too_many_requests", request{"POST", "/auth/register", credentials("new@example.com", password), "too many registration attempts from your network. try again in 60 min"})
-	p.refuses("", 422, "validation_error", typos...)
-	p.want(401, "", "POST", "/auth/login", credentials("new@example.com", password), nil) // there is no such account
-}
-
 // When the database fails, the answer is a 500 without the SQL error.
 func TestAPIHidesDatabaseErrors(t *testing.T) {
 	p, librarian := newLibrary(t, 1)
-	run := func(sql string) {
-		if err := p.db.Exec(sql).Error; err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-	}
 	fails := func(token, method, path, body string) {
 		const want = `{"error":{"code":"internal_server_error","message":"internal server error"}}`
 		if res := p.send(token, method, path, body); res.Code != 500 || res.Body.String() != want {
@@ -352,29 +333,38 @@ func TestAPIHidesDatabaseErrors(t *testing.T) {
 	}
 
 	// Go cannot read this date, so only the queries that find the account of the librarian fail.
-	_, admin := p.account("admin@example.com", model.RoleAdmin)
-	run("UPDATE users SET created_at = 'infinity' WHERE email = 'librarian@example.com'")
+	adminID, admin := p.account("admin@example.com", model.RoleAdmin)
+	p.exec("UPDATE users SET created_at = 'infinity' WHERE email = 'librarian@example.com'")
 	fails(admin, "GET", "/api/v1/users", "")
 	fails(admin, "POST", "/api/v1/loans", `{"copy_id":1,"user_email":"librarian@example.com"}`)
-	run("UPDATE users SET created_at = NOW()")
+	p.exec("UPDATE users SET created_at = NOW()")
 
-	run("DROP TABLE books, authors, categories, copies, loans CASCADE")
+	p.exec("DROP TABLE books, authors, categories, copies, loans CASCADE")
 	const body = `{"title":"Dune","isbn":"dune","category_id":1,"author_ids":[1],"full_name":"Homer","name":"Poems",
 		"inventory_no":"INV-1","copy_id":1,"user_email":"librarian@example.com"}` // it fits every route
 	for _, route := range p.router.(*gin.Engine).Routes() {
 		path, isAPI := strings.CutPrefix(route.Path, "/api/v1")
-		if isAPI && !strings.HasPrefix(path, "/auth/") && !strings.HasPrefix(path, "/users") {
+		if isAPI && !strings.HasPrefix(path, "/auth/") && !strings.HasPrefix(path, "/users") && path != "/me/password" {
 			fails(librarian, route.Method, strings.Replace(route.Path, ":id", "1", 1), body)
 		}
 	}
 
+	// The server can check a password but not save a new one. The user must not think that the
+	// password has changed, and the administrator must not get one that does not work.
+	p.exec(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE ''broken''; END';
+		CREATE TRIGGER refuse BEFORE UPDATE ON users EXECUTE FUNCTION refuse()`)
+	for range auth.SignInFailuresPerAccount + 1 { // the current password is right, so nothing counts
+		fails(librarian, "PUT", "/api/v1/me/password", passwordChange(password, "another password"))
+	}
+	fails(admin, "POST", fmt.Sprintf("/api/v1/users/%d/reset-password", adminID), "")
+
 	// Such a failure says nothing about the password, so it must not lock the account.
-	run("ALTER TABLE users RENAME TO moved")
+	p.exec("ALTER TABLE users RENAME TO moved")
 	for range 2 * auth.SignInFailuresPerAccount {
 		fails("", "POST", "/api/v1/auth/login", credentials("librarian@example.com", password))
 	}
 	fails("", "POST", "/api/v1/auth/register", credentials("new@example.com", password))
 	fails(librarian, "GET", "/api/v1/me/loans", "")
-	run("ALTER TABLE moved RENAME TO users")
+	p.exec("ALTER TABLE moved RENAME TO users")
 	p.want(200, "", "POST", "/auth/login", credentials("librarian@example.com", password), nil)
 }

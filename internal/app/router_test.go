@@ -80,11 +80,16 @@ func TestSwaggerDoesNotKeepTheToken(t *testing.T) {
 }
 
 // htmx can keep copies of visited pages in localStorage. They hold the email of the user
-// and would stay there after signing out, for the next person at a shared computer.
+// and would stay there after signing out, for the next person at a shared computer. The
+// Back button would show that person the sign-in form with the typed password.
 func TestPagesLeaveNoCopiesInTheBrowser(t *testing.T) {
-	page := html.UnescapeString(newProductWithoutDB(t).open("", "/").Body.String())
+	p := newProductWithoutDB(t)
+	page := html.UnescapeString(p.open("", "/").Body.String())
 	if !strings.Contains(page, `<meta name="htmx-config"`) || !strings.Contains(page, `"historyCacheSize":0`) {
 		t.Fatalf("the htmx configuration must turn off the history cache: %.600s", page)
+	}
+	if script := p.open("", "/static/js/forms.js").Body.String(); !strings.Contains(script, `addEventListener("pagehide"`) {
+		t.Fatal("forms.js must clear the password fields when the user leaves a page")
 	}
 }
 
@@ -102,6 +107,7 @@ func TestWebFormsRejectCrossSiteRequests(t *testing.T) {
 		{name: "foreign Origin", path: "/books", headers: map[string]string{"Origin": "https://evil.example"}, want: http.StatusForbidden},
 		{name: "cross-site sign-in", path: "/login", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusForbidden},
 		{name: "cross-site registration", path: "/register", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusForbidden},
+		{name: "cross-site change of the password", path: "/account", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusForbidden},
 		{name: "cross-site sign-out", path: "/logout", headers: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: http.StatusForbidden},
 		{name: "same-origin form post", path: "/books", headers: map[string]string{"Sec-Fetch-Site": "same-origin"}, want: http.StatusSeeOther},
 		{name: "client without browser headers", path: "/books", want: http.StatusSeeOther},
@@ -136,6 +142,8 @@ func TestProtectedWebRoutesSendAnonymousVisitorsToSignIn(t *testing.T) {
 	}{
 		{method: http.MethodGet, path: "/books/new", location: "/login?next=%2Fbooks%2Fnew"},
 		{method: http.MethodGet, path: "/books/7/edit", location: "/login?next=%2Fbooks%2F7%2Fedit"},
+		{method: http.MethodGet, path: "/account", location: "/login?next=%2Faccount"},
+		{method: http.MethodPost, path: "/account", location: "/login"},
 		{method: http.MethodPost, path: "/books", location: "/login"},
 		{method: http.MethodPost, path: "/authors/7", location: "/login"},
 		{method: http.MethodDelete, path: "/books/7", location: "/login"},
@@ -200,7 +208,7 @@ func TestPagesHaveNoInlineScriptsOrStyles(t *testing.T) {
 	inlineAttr := regexp.MustCompile(`\s(on[a-z]+|style)\s*=`)
 	for path, token := range map[string]string{
 		"/": "", "/books": librarian, "/books/new": librarian, "/books/1/edit": librarian,
-		"/authors": librarian, "/authors/1/edit": librarian, "/login": "", "/register": "",
+		"/authors": librarian, "/authors/1/edit": librarian, "/login": "", "/register": "", "/account": librarian,
 	} {
 		t.Run(path, func(t *testing.T) {
 			res := p.open(token, path)

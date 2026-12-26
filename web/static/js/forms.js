@@ -8,6 +8,7 @@
 // 2. A notice about a failed htmx request. htmx ignores 4xx and 5xx answers, so without it
 //    a refused delete looks as if nothing happened. An element with data-quiet (the clock)
 //    reports nothing.
+// 3. No typed password stays in a page that the user has left.
 
 // messageFor returns the text for the first failed check of a field, or "".
 function messageFor(field) {
@@ -44,6 +45,12 @@ function onNewValue(event) {
 }
 document.addEventListener("input", onNewValue, true);
 document.addEventListener("change", onNewValue, true);
+
+// The Back button can bring a page back exactly as it was left. After a sign-out at a shared
+// computer the next person would find the typed password there and could sign in with it.
+window.addEventListener("pagehide", () => {
+  for (const field of document.querySelectorAll("[type=password]")) field.value = "";
+});
 
 function removeNotice() {
   document.getElementById("notice")?.remove();

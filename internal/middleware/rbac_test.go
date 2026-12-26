@@ -14,16 +14,15 @@ func TestRequireRoleTable(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
-		name        string
-		role        string
-		allowed     []string
-		wantStatus  int
-		wantMessage string
+		name       string
+		role       string
+		allowed    []string
+		wantStatus int
 	}{
 		{name: "librarian allowed", role: "librarian", allowed: []string{"librarian", "admin"}, wantStatus: http.StatusOK},
 		{name: "admin allowed", role: "admin", allowed: []string{"librarian", "admin"}, wantStatus: http.StatusOK},
 		{name: "reader denied", role: "reader", allowed: []string{"librarian", "admin"}, wantStatus: http.StatusForbidden},
-		{name: "missing role denied", role: "", allowed: []string{"admin"}, wantStatus: http.StatusUnauthorized},
+		{name: "missing role denied", role: "", allowed: []string{"admin"}, wantStatus: http.StatusForbidden},
 	}
 
 	for _, tt := range tests {

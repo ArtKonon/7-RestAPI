@@ -30,3 +30,14 @@ func (a *API) UpdateRole(c *gin.Context) {
 	user, err := a.Store.UpdateRole(c.Request.Context(), id, role)
 	answer(c, http.StatusOK, user, err)
 }
+
+// ResetPassword handles POST /api/v1/users/{id}/reset-password. Only this answer shows the
+// temporary password: the database keeps its hash.
+func (a *API) ResetPassword(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	password, err := a.Auth.ResetPassword(c.Request.Context(), id)
+	answer(c, http.StatusOK, gin.H{"temporary_password": password}, err)
+}

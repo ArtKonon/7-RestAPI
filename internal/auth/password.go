@@ -18,12 +18,14 @@ const (
 	MaxPasswordLength = 72
 )
 
-// The mistakes in a registration. The API and the page show these texts.
+// The mistakes in a registration and in a change of the password. The API and the pages show
+// these texts.
 var (
 	ErrInvalidEmail  = errors.New("enter a valid email address, for example name@example.com")
 	ErrShortPassword = errors.New("use a password of at least 8 characters")
 	ErrLongPassword  = errors.New("this password is too long. Use at most 72 bytes; " +
 		"a letter outside the English alphabet takes 2 to 4")
+	ErrWrongPassword = errors.New("the current password is not correct")
 )
 
 // NormalizeEmail trims and lower-cases an email address and checks its syntax and

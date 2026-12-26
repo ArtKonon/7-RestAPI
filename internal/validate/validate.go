@@ -1,5 +1,5 @@
-// Package validate checks texts against the limits of the database columns, so a value
-// that PostgreSQL cannot store is a clear input error instead of a 500.
+// Package validate checks texts against the limits of the database columns, so the error
+// for a value that PostgreSQL cannot store names the field.
 package validate
 
 import (

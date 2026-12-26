@@ -30,3 +30,26 @@ func (h *Handler) Register(c *gin.Context) {
 	}
 	h.startSession(c, user, form.Next)
 }
+
+// AccountPage handles GET /account. The address has ?changed after a change of the password.
+func (h *Handler) AccountPage(c *gin.Context) {
+	_, changed := c.GetQuery("changed")
+	render(c, http.StatusOK, templates.AccountPage("", changed, viewer(c)))
+}
+
+// ChangePassword handles POST /account. The change ends every sign-in of the account, so
+// this browser gets a new session.
+func (h *Handler) ChangePassword(c *gin.Context) {
+	password := c.PostForm("password")
+	if password != c.PostForm("password_confirm") {
+		render(c, http.StatusUnprocessableEntity, templates.AccountPage("The passwords do not match.", false, viewer(c)))
+		return
+	}
+	user, err := h.Auth.ChangePassword(c.Request.Context(), c.ClientIP(), viewer(c).Email, c.PostForm("current_password"), password)
+	if err != nil {
+		problem, status := explain(c, err)
+		render(c, status, templates.AccountPage(problem, false, viewer(c)))
+		return
+	}
+	h.startSession(c, user, "/account?changed")
+}

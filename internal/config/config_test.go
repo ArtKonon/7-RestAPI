@@ -11,7 +11,7 @@ const validSecret = "0123456789abcdef0123456789abcdef"
 func setEnv(t *testing.T, values map[string]string) {
 	t.Helper()
 	for _, key := range []string{
-		"PORT", "DATABASE_URL", "MIGRATIONS_PATH", "DB_LOG_LEVEL", "JWT_SECRET",
+		"PORT", "DATABASE_URL", "DB_LOG_LEVEL", "JWT_SECRET",
 		"GIN_MODE", "ADMIN_EMAIL", "ADMIN_PASSWORD", "TRUSTED_PROXIES",
 	} {
 		t.Setenv(key, values[key])
@@ -25,7 +25,7 @@ func TestLoad_Defaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Port != "8080" || cfg.DatabaseURL != DefaultDatabaseURL || cfg.MigrationsPath != "migrations" {
+	if cfg.Port != "8080" || cfg.DatabaseURL != DefaultDatabaseURL {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if cfg.DBLogLevel != "info" || cfg.GinMode != "release" {

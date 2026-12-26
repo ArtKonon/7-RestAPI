@@ -44,7 +44,7 @@ func EnsureAdmin(ctx context.Context, store *repository.Store, email, password s
 	case user.Role == model.RoleAdmin:
 		if password != "" && auth.ComparePassword(password, user.PasswordHash) != nil {
 			log.Printf("warning: ADMIN_PASSWORD is not the password of account %d (ADMIN_EMAIL); "+
-				"it is used only to create the account, so the old password stays", user.ID)
+				"it is used only to create the account. Change the password at /account, then remove ADMIN_PASSWORD", user.ID)
 		}
 		return nil
 	}

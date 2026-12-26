@@ -300,7 +300,7 @@ func AuthorFormPage(author model.Author, problem string, viewer Viewer) templ.Co
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 23, "</textarea></div><div class=\"form-actions left\"><a class=\"button secondary\" href=\"/authors\">Cancel</a> <button class=\"button primary\" type=\"submit\">Save changes</button></div></form>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 23, "</textarea></div><div class=\"form-actions\"><a class=\"button secondary\" href=\"/authors\">Cancel</a> <button class=\"button primary\" type=\"submit\">Save changes</button></div></form>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

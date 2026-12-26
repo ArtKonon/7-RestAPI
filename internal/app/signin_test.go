@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,10 @@ func loginForm(email, password, next string) url.Values {
 
 func registrationForm(email, password, repeated, next string) url.Values {
 	return url.Values{"email": {email}, "password": {password}, "password_confirm": {repeated}, "next": {next}}
+}
+
+func passwordForm(current, password, repeated string) url.Values {
+	return url.Values{"current_password": {current}, "password": {password}, "password_confirm": {repeated}}
 }
 
 // session checks that the answer signs the user in and opens the page next. It returns
@@ -159,7 +164,7 @@ func TestAccountPageStates(t *testing.T) {
 	p := newProduct(t)
 	_, reader := p.account("reader@example.com", model.RoleReader)
 	for path, wants := range map[string][]string{
-		"/login?next=%2Fauthors":    {`action="/login"`, `href="/register?next=%2Fauthors"`},
+		"/login?next=%2Fauthors":    {`action="/login"`, `href="/register?next=%2Fauthors"`, "Forgot your password? Ask an administrator for a temporary one."},
 		"/register?next=%2Fauthors": {`action="/register"`, `href="/login?next=%2Fauthors"`},
 	} {
 		visitor := p.open("", path).Body.String()
@@ -192,23 +197,181 @@ func TestSignInNeverRedirectsToAnotherSite(t *testing.T) {
 	}
 }
 
-// Signing out must work also when the database is down: the user may leave the computer.
-// Here a query for the user of the session would be a 500.
+// The browser must forget the session also when the database is down: the user may leave the
+// computer. The other sign-ins go on then, and the user must know it.
 func TestLogoutClearsSession(t *testing.T) {
-	p := newProductWithoutDB(t)
-	token := newToken(t, jwtSecret, 1)
-	for proto, secure := range map[string]bool{"http": false, "https": true} {
+	p := newProduct(t)
+	_, ann := p.account("ann@example.com", model.RoleReader)
+	p.exec("DROP TABLE users CASCADE")
+	for _, tt := range []struct {
+		name, token, proto string
+		status             int
+		location, body     string
+	}{
+		{"a session", ann, "https", 500, "", "You are signed out in this browser. The server could not end your other sign-ins: sign in and sign out again."},
+		{"a forged session", newToken(t, "another-secret-0123456789abcdef", 1), "http", 303, "/books", ""}, // it has nothing to end
+		{"no session", "", "http", 303, "/books", ""},
+	} {
 		req := httptest.NewRequest(http.MethodPost, "/logout", nil)
-		req.Header.Set("X-Forwarded-Proto", proto)
-		res := p.browse(token, req)
+		req.Header.Set("X-Forwarded-Proto", tt.proto)
+		res := p.browse(tt.token, req)
 
+		if res.Code != tt.status || res.Header().Get("Location") != tt.location || res.Body.String() != tt.body {
+			t.Errorf("%s: got %d to %q with %q, want %d to %q with %q", tt.name, res.Code, res.Header().Get("Location"), res.Body.String(), tt.status, tt.location, tt.body)
+		}
+		// A browser deletes a cookie only when the name and the path are the same.
 		cookies := res.Result().Cookies()
-		if res.Code != http.StatusSeeOther || res.Header().Get("Location") != "/books" || len(cookies) != 1 {
-			t.Fatalf("got %d to %q with the cookies %v, want 303 to /books with one cookie", res.Code, res.Header().Get("Location"), cookies)
+		if len(cookies) != 1 || cookies[0].Name != sessionCookie || cookies[0].Path != "/" || cookies[0].MaxAge >= 0 || cookies[0].Secure != (tt.proto == "https") {
+			t.Errorf("%s: the session cookie must be deleted, with Secure for https only: %v", tt.name, cookies)
 		}
-		if cookies[0].Name != sessionCookie || cookies[0].MaxAge >= 0 || cookies[0].Secure != secure {
-			t.Fatalf("%s: the session cookie must be deleted, with Secure %v: %+v", proto, secure, cookies[0])
+	}
+}
+
+// A stranger can have a copy of a session: from a shared computer, a lost phone or a log
+// file. Each of these steps must end every sign-in of the reader at once, and nobody else's.
+// Only the client that sets a new password goes on, with a new token.
+func TestNewPasswordAndSignOutEndEverySignIn(t *testing.T) {
+	p := newProduct(t)
+	id, _ := p.account("ann@example.com", model.RoleReader)
+	_, admin := p.account("admin@example.com", model.RoleAdmin)
+	const works, ended = "200 and 200", "401 and 303" // an ended session is a visitor on the pages
+	check := func(name, token, want string) {
+		t.Helper()
+		got := fmt.Sprintf("%d and %d", p.send(token, "GET", "/api/v1/me/loans", "").Code, p.open(token, "/account").Code)
+		if got != want {
+			t.Errorf("%s: the API and the page answer %s, want %s", name, got, want)
 		}
+	}
+	temporary := regexp.MustCompile(`^{"temporary_password":"([A-Z2-7]{12})"}$`)
+	reset := func() string {
+		t.Helper()
+		body := p.send(admin, "POST", fmt.Sprintf("/api/v1/users/%d/reset-password", id), "").Body.String()
+		if !temporary.MatchString(body) {
+			t.Fatalf("got %s, want only a temporary password: 12 characters of A-Z and 2-7", body)
+		}
+		return temporary.FindStringSubmatch(body)[1]
+	}
+
+	current := password
+	for _, step := range []struct {
+		name string
+		run  func(browser, client string) string // returns the password after the step
+	}{
+		// First, while every account has the same session version.
+		{"a sign-out", func(browser, _ string) string {
+			p.submit(browser, "/logout", nil)
+			return current
+		}},
+		{"a change in the API", func(_, client string) string {
+			var answer struct{ Token string }
+			p.want(200, client, "PUT", "/me/password", passwordChange(current, "second password"), &answer)
+			check("the new token", answer.Token, works)
+			if got := lifetime(t, answer.Token); got != 24*time.Hour {
+				t.Errorf("the new token is valid for %v, want 24 hours", got)
+			}
+			return "second password"
+		}},
+		{"a reset by an administrator", func(_, _ string) string {
+			first, second := reset(), reset()
+			if first == second {
+				t.Errorf("two resets give the same password %s: everybody who had one knows the next one", first)
+			}
+			return second
+		}},
+		{"a change of the temporary password on the page", func(browser, _ string) string {
+			token := session(t, p.submit(browser, "/account", passwordForm(current, "third password", "third password")), "/account?changed")
+			check("the new session", token, works)
+			page := p.open(token, "/account?changed").Body.String()
+			if !strings.Contains(page, "Your password has changed. All other sign-ins of this account have ended.") || strings.Contains(page, `action="/account"`) {
+				t.Errorf("the page must say that the password has changed, without a form: %s", page)
+			}
+			return "third password"
+		}},
+	} {
+		browser := session(t, p.submit("", "/login", loginForm("ann@example.com", current, "")), "/books")
+		var client struct{ Token string }
+		p.want(200, "", "POST", "/auth/login", credentials("ann@example.com", current), &client)
+
+		next := step.run(browser, client.Token)
+
+		check("the browser after "+step.name, browser, ended)
+		check("the API client after "+step.name, client.Token, ended)
+		check("another account after "+step.name, admin, works)
+		if next != current {
+			p.want(401, "", "POST", "/auth/login", credentials("ann@example.com", current), nil) // the old password
+			if res := p.submit("", "/login", loginForm("ann@example.com", current, "")); res.Code != http.StatusUnauthorized {
+				t.Errorf("the old password after %s: the form answers %d, want 401", step.name, res.Code)
+			}
+		}
+		current = next
+	}
+}
+
+// Without this rule somebody with an old copy of a session could sign the user out again and
+// again.
+func TestAnEndedSessionCannotEndANewOne(t *testing.T) {
+	p := newProduct(t)
+	_, old := p.account("ann@example.com", model.RoleReader)
+	p.submit(old, "/logout", nil)
+	current := session(t, p.submit("", "/login", loginForm("ann@example.com", password, "")), "/books")
+
+	res := p.submit(old, "/logout", nil)
+
+	if res.Code != http.StatusSeeOther || res.Header().Get("Location") != "/books" {
+		t.Errorf("sign out with the old session: got %d to %q, want 303 to /books as always", res.Code, res.Header().Get("Location"))
+	}
+	p.want(200, current, "GET", "/me/loans", "", nil)
+}
+
+// A stranger at an open browser must not take the account over. So a change needs the current
+// password, and guesses at it count with the failed sign-ins. A wrong one is no 401: the
+// client would think that its token does not work any more.
+func TestPasswordChangeNeedsTheCurrentPassword(t *testing.T) {
+	p := newProduct(t)
+	_, ann := p.account("ann@example.com", model.RoleReader)
+	const wrong, next = "wrong password", "another password"
+	tooLong := strings.Repeat("x", 73)
+	for _, tt := range []struct{ current, next, repeated, message string }{
+		{password, next, "other password", "The passwords do not match."},
+		{wrong, "short-1", "short-1", "Use a password of at least 8 characters."},
+		{wrong, tooLong, tooLong, "This password is too long. Use at most 72 bytes; a letter outside the English alphabet takes 2 to 4."},
+		{wrong, next, next, "The current password is not correct."},
+	} {
+		res := p.submit(ann, "/account", passwordForm(tt.current, tt.next, tt.repeated))
+		body := res.Body.String()
+		if res.Code != http.StatusUnprocessableEntity || !strings.Contains(body, ">"+tt.message) || len(res.Result().Cookies()) != 0 {
+			t.Errorf("the page: got %d, want 422 with %q and the same session: %s", res.Code, tt.message, body)
+		}
+		if strings.Contains(body, tt.current) || strings.Contains(body, tt.next) || strings.Contains(body, tt.repeated) {
+			t.Errorf("%s The page must not repeat a typed password: %s", tt.message, body)
+		}
+		if tt.next == tt.repeated { // the API takes the new password only once
+			text := strings.ToLower(strings.TrimSuffix(tt.message, "."))
+			p.refuses(ann, 422, "validation_error", request{"PUT", "/me/password", passwordChange(tt.current, tt.next), text})
+		}
+	}
+
+	// Only the last case counts: 2 wrong passwords. The server checks the length first.
+	for range auth.SignInFailuresPerAccount - 2 {
+		p.want(401, "", "POST", "/auth/login", credentials("ann@example.com", wrong), nil)
+	}
+	for name, res := range map[string]*httptest.ResponseRecorder{
+		"the page":         p.submit(ann, "/account", passwordForm(password, next, next)),
+		"the API":          p.send(ann, "PUT", "/api/v1/me/password", passwordChange(password, next)),
+		"the sign-in form": p.submit("", "/login", loginForm("ann@example.com", password, "")),
+	} {
+		if res.Code != http.StatusTooManyRequests || res.Header().Get("Retry-After") == "" || !strings.Contains(res.Body.String(), "oo many sign-in attempts from your network. Try again in 15 min") {
+			t.Errorf("%s with the right password: got %d, Retry-After %q, want 429 after %d wrong ones: %s",
+				name, res.Code, res.Header().Get("Retry-After"), auth.SignInFailuresPerAccount, res.Body.String())
+		}
+	}
+
+	// Nothing has changed: the session goes on, and the password works from another network.
+	p.want(200, ann, "GET", "/me/loans", "", nil)
+	elsewhere := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(credentials("ann@example.com", password)))
+	elsewhere.RemoteAddr = "198.51.100.7:4000"
+	if res := p.browse("", elsewhere); res.Code != http.StatusOK {
+		t.Errorf("the password after the refused changes: got %d %s, want 200", res.Code, res.Body.String())
 	}
 }
 
@@ -264,7 +427,7 @@ func TestRegisterIsLimitedPerAddress(t *testing.T) {
 	got := together(auth.RegistrationsPerAddress+extra, func(i int) *httptest.ResponseRecorder {
 		email := fmt.Sprintf("reader-%d@example.com", i)
 		if i%2 == 0 {
-			return p.send("", "POST", "/api/v1/auth/register", fmt.Sprintf(`{"email":%q,"password":%q}`, email, password))
+			return p.send("", "POST", "/api/v1/auth/register", credentials(email, password))
 		}
 		return p.submit("", "/register", registrationForm(email, password, password, ""))
 	})
@@ -293,7 +456,7 @@ func TestRegisterIsLimitedPerAddress(t *testing.T) {
 func TestFormsAreLimitedInSize(t *testing.T) {
 	p := newProductWithoutDB(t)
 	large := url.Values{"email": {strings.Repeat("a", 1<<20)}}
-	for _, path := range []string{"/login", "/register", "/books", "/books/1", "/authors/1"} {
+	for _, path := range []string{"/login", "/register", "/account", "/books", "/books/1", "/authors/1"} {
 		res := p.submit("", path, large)
 		if res.Code != http.StatusRequestEntityTooLarge || res.Body.String() != "The form is too large. Shorten the text and send it again." {
 			t.Errorf("%s: got %d %q, want only the refusal with 413", path, res.Code, res.Body.String())

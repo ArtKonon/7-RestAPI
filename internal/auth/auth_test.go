@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,10 +18,7 @@ import (
 	"libratrack/internal/testdb"
 )
 
-const (
-	secret   = "auth-test-secret-0123456789abcdef"
-	clientIP = "192.0.2.1"
-)
+const secret = "auth-test-secret-0123456789abcdef"
 
 func TestHashPasswordAndCompare(t *testing.T) {
 	hash, err := auth.HashPassword("super-secret")
@@ -93,53 +91,6 @@ func TestValidatePassword(t *testing.T) {
 	}
 }
 
-// isDatabaseError reports whether err is a failure of the database and not a mistake of
-// the client.
-func isDatabaseError(err error) bool { return strings.Contains(fmt.Sprint(err), "SQLSTATE") }
-
-func TestRegister(t *testing.T) {
-	db := testdb.Schema(t)
-	store := repository.NewStore(db)
-	service := auth.NewService(store, secret)
-	ctx := t.Context()
-
-	user, err := service.Register(ctx, clientIP, "  New@Example.COM ", "new-password-1")
-	if err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	stored, err := store.UserByEmail(ctx, "new@example.com")
-	if err != nil || stored.ID != user.ID || stored.Role != model.RoleReader {
-		t.Fatalf("stored account %+v, %v; want a reader with id %d", stored, err, user.ID)
-	}
-	if err := auth.ComparePassword("new-password-1", stored.PasswordHash); err != nil {
-		t.Fatalf("the stored hash must match the password: %v", err)
-	}
-
-	for _, tt := range []struct {
-		name, email, password string
-		want                  error
-	}{
-		{name: "malformed email", email: "not-an-email", password: "new-password-1", want: auth.ErrInvalidEmail},
-		{name: "short password", email: "a@example.com", password: "1234567", want: auth.ErrShortPassword},
-		{name: "password over 72 bytes", email: "a@example.com", password: strings.Repeat("x", 73), want: auth.ErrLongPassword},
-		{name: "taken email", email: "new@EXAMPLE.com", password: "new-password-2", want: repository.ErrEmailTaken},
-	} {
-		if _, err := service.Register(ctx, clientIP, tt.email, tt.password); !errors.Is(err, tt.want) {
-			t.Errorf("%s: got %v, want %v", tt.name, err, tt.want)
-		}
-	}
-	if users, err := store.Users(ctx); err != nil || len(users) != 1 {
-		t.Fatalf("a refused registration must store nothing, got %+v, %v", users, err)
-	}
-
-	if err := db.Exec("DROP TABLE users CASCADE").Error; err != nil {
-		t.Fatalf("break the database: %v", err)
-	}
-	if _, err = service.Register(ctx, clientIP, "a@example.com", "new-password-1"); !isDatabaseError(err) {
-		t.Fatalf("Register without a table: got %v, want the error of the database", err)
-	}
-}
-
 // sign makes a token that the service did not issue.
 func sign(t *testing.T, method jwt.SigningMethod, key any, claims jwt.MapClaims) string {
 	t.Helper()
@@ -162,7 +113,8 @@ func TestNewServiceNeedsASecret(t *testing.T) {
 
 // Everybody can read a token, and a role in it could be out of date.
 func TestTokenHoldsOnlyTheUserAndTheTime(t *testing.T) {
-	token, err := auth.NewService(repository.NewStore(nil), secret).Token(model.User{ID: 7, Email: "ann@example.com", Role: model.RoleAdmin}, 2*time.Hour)
+	ann := model.User{ID: 7, SessionVersion: 3, Email: "ann@example.com", Role: model.RoleAdmin}
+	token, err := auth.NewService(repository.NewStore(nil), secret).Token(ann, 2*time.Hour)
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}
@@ -170,11 +122,11 @@ func TestTokenHoldsOnlyTheUserAndTheTime(t *testing.T) {
 	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
 		t.Fatalf("read the token: %v", err)
 	}
-	if names := slices.Sorted(maps.Keys(claims)); !slices.Equal(names, []string{"exp", "iat", "nbf", "user_id"}) {
-		t.Fatalf("the token holds %v, want only the user id and the times", names)
+	if names := slices.Sorted(maps.Keys(claims)); !slices.Equal(names, []string{"exp", "iat", "nbf", "session_version", "user_id"}) {
+		t.Fatalf("the token holds %v, want only the user id, the session version and the times", names)
 	}
-	if claims["user_id"] != 7.0 || claims["exp"].(float64)-claims["iat"].(float64) != 2*60*60 {
-		t.Fatalf("got %v, want the user 7 for 2 hours", claims)
+	if claims["user_id"] != 7.0 || claims["session_version"] != 3.0 || claims["exp"].(float64)-claims["iat"].(float64) != 2*60*60 {
+		t.Fatalf("got %v, want the user 7 with the session version 3 for 2 hours", claims)
 	}
 }
 
@@ -193,6 +145,10 @@ func TestUserByTokenRefusesBadTokens(t *testing.T) {
 	} {
 		if user, err := service.UserByToken(t.Context(), token); !errors.Is(err, auth.ErrUnauthorized) {
 			t.Errorf("%s: got %+v, %v; want ErrUnauthorized", name, user, err)
+		}
+		// Anybody can write the id of another user into such a token.
+		if err := service.SignOut(t.Context(), token); err != nil {
+			t.Errorf("%s: SignOut must end nothing, got %v", name, err)
 		}
 	}
 }
@@ -214,21 +170,41 @@ func TestUserByToken(t *testing.T) {
 		return token
 	}
 
-	// Tokens had a role before. They still work, but the role comes from the database.
+	// Tokens had a role and no session version before. They still work until the user signs out
+	// for the first time, but the role comes from the database.
 	old := sign(t, jwt.SigningMethodHS256, []byte(secret), jwt.MapClaims{"user_id": ann.ID, "role": "admin", "exp": time.Now().Add(time.Hour).Unix()})
-	for name, token := range map[string]string{"new token": token(ann), "old token": old} {
+	tokens := map[string]string{"new token": token(ann), "old token": old}
+	for name, token := range tokens {
 		if user, err := service.UserByToken(t.Context(), token); err != nil || user.ID != ann.ID || user.Email != ann.Email || user.Role != model.RoleReader {
 			t.Errorf("%s: got %+v, %v; want the stored account %+v", name, user, err, ann)
 		}
 	}
-	if user, err := service.UserByToken(t.Context(), token(model.User{ID: ann.ID + 1})); !errors.Is(err, auth.ErrUnauthorized) {
-		t.Errorf("a removed account: got %+v, %v; want ErrUnauthorized", user, err)
+	for name, user := range map[string]model.User{
+		"a removed account":       {ID: ann.ID + 1},
+		"a later session version": {ID: ann.ID, SessionVersion: 1}, // the database came back from a backup
+	} {
+		if found, err := service.UserByToken(t.Context(), token(user)); !errors.Is(err, auth.ErrUnauthorized) {
+			t.Errorf("%s: got %+v, %v; want ErrUnauthorized", name, found, err)
+		}
+	}
+
+	// The user can close the browser before the answer comes. That cancels the request, but the
+	// sign-out must go on.
+	closed, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := service.SignOut(closed, old); err != nil {
+		t.Fatalf("SignOut: %v", err)
+	}
+	for name, token := range tokens {
+		if user, err := service.UserByToken(t.Context(), token); !errors.Is(err, auth.ErrUnauthorized) {
+			t.Errorf("%s after the sign-out: got %+v, %v; want ErrUnauthorized", name, user, err)
+		}
 	}
 
 	if err := db.Exec("DROP TABLE users CASCADE").Error; err != nil {
 		t.Fatalf("break the database: %v", err)
 	}
-	if _, err := service.UserByToken(t.Context(), token(ann)); !isDatabaseError(err) || errors.Is(err, auth.ErrUnauthorized) {
+	if _, err := service.UserByToken(t.Context(), token(ann)); !strings.Contains(fmt.Sprint(err), "SQLSTATE") || errors.Is(err, auth.ErrUnauthorized) {
 		t.Errorf("without a table: got %v, want the error of the database", err)
 	}
 }

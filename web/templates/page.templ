@@ -44,7 +44,7 @@ templ Page(title, active string, viewer Viewer) {
 					</div>
 					if viewer.SignedIn() {
 						<form class="nav-user" method="post" action="/logout">
-							<span>{ viewer.Email } ({ viewer.Role })</span>
+							@navLink("/account", viewer.Email+" ("+viewer.Role+")", active)
 							<button class="button small secondary" type="submit">Sign out</button>
 						</form>
 					} else {

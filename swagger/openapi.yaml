@@ -12,7 +12,8 @@ info:
       `{"error": {"code": "not_found", "message": "book not found"}}`.
     * Path ids are integers from 0 to 4294967295; anything else is `400 invalid_id`.
     * Sign in with `POST /api/v1/auth/login` and send the token as
-      `Authorization: Bearer <token>`. The token is valid for 24 hours.
+      `Authorization: Bearer <token>`. The token is valid for 24 hours. A sign-out on the
+      web pages or a new password ends it earlier.
     * Catalog writes (books, categories, authors, copies) need a librarian or admin
       token.
     * `app.NewRouter()` (in-memory, used by the course autotests) serves the course
@@ -32,7 +33,9 @@ tags:
   - name: copies
     description: Physical copies of a book and their availability.
   - name: auth
-    description: Registration and sign-in. Failed sign-ins and registrations are rate limited.
+    description: |
+      Registration, sign-in and the change of the password. Failed sign-ins and
+      registrations are rate limited.
   - name: loans
     description: Lending copies to readers.
   - name: users
@@ -360,15 +363,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-        "429":
-          description: Too many registrations from this client (`too_many_requests`).
-          headers:
-            Retry-After:
-              description: Seconds until the client may try again.
-              schema: { type: integer, minimum: 1 }
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /api/v1/auth/login:
     post:
@@ -381,9 +376,9 @@ paths:
         within 15 minutes. Then the server answers `429` until the window ends, even for
         the right password. A sign-in without a password counts as a failure. A
         successful sign-in resets the count for that email. The web sign-in form at
-        `/login` shares the same count. Attempts that are still being checked take places
-        too; if only they fill the limit, `Retry-After` is 1. An IPv6 client is counted by
-        its /64 network.
+        `/login` and the change of the password share the same count. Attempts that are
+        still being checked take places too; if only they fill the limit, `Retry-After`
+        is 1. An IPv6 client is counted by its /64 network.
       requestBody:
         required: true
         content:
@@ -394,25 +389,13 @@ paths:
           description: A bearer token and the account.
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  token: { type: string }
-                  user: { $ref: "#/components/schemas/User" }
+              schema: { $ref: "#/components/schemas/SignIn" }
         "401":
           description: The same response for an unknown email, a wrong password and a malformed body (`unauthorized`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-        "429":
-          description: Too many sign-in attempts from this client (`too_many_requests`).
-          headers:
-            Retry-After:
-              description: Seconds until the client may try again.
-              schema: { type: integer, minimum: 1 }
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /api/v1/me/loans:
     get:
@@ -433,6 +416,51 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/Loan" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/me/password:
+    put:
+      operationId: changePassword
+      tags: [auth]
+      summary: Change the password of the signed-in account
+      description: |
+        The change ends every sign-in of the account, in all browsers and API clients. The
+        token of this request stops working too: use the one from the answer.
+
+        A wrong `current_password` counts as a failed sign-in, see
+        `POST /api/v1/auth/login`. It gives `422` and not `401`, because the token still
+        works. A `new_password` of a wrong length does not count. The web page `/account`
+        does the same.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, format: password }
+                new_password: { type: string, format: password, minLength: 8, maxLength: 72 }
+      responses:
+        "200":
+          description: A new bearer token (valid for 24 hours) and the account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignIn" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: |
+            The account has changed at the same moment (`conflict`), for example an admin has
+            reset the password. The token has ended too: sign in again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: Invalid body, wrong current password or invalid new password (`validation_error`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /api/v1/loans:
     get:
@@ -574,6 +602,37 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "422": { $ref: "#/components/responses/Unprocessable" }
 
+  /api/v1/users/{id}/reset-password:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: resetPassword
+      tags: [users]
+      summary: Give an account a temporary password (admin)
+      description: |
+        For a user who forgot the password. The reset ends every sign-in of the account. The
+        user signs in with the temporary password and changes it at `/account` or with
+        `PUT /api/v1/me/password`. The server does not force this change.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The temporary password. Only this answer shows it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  temporary_password: { type: string, example: ABCDEFGH2345 }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The account has changed at the same moment (`conflict`). Try again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -581,9 +640,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Token from `POST /api/v1/auth/login` (HS256, valid for 24 hours). The token
-        holds no role: the server reads the account and its role from the database on
-        every request, so a role change or a removed account takes effect at once.
+        Token from `POST /api/v1/auth/login` (HS256, valid for 24 hours). A sign-out on the
+        web pages, a change of the password and a reset end every earlier token of the
+        account. The token holds no role: the server reads the account and its role from
+        the database on every request, so a role change or a removed account takes effect
+        at once.
 
   parameters:
     Id:
@@ -609,7 +670,9 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Unauthorized:
-      description: Missing, invalid or expired token, or the account no longer exists (`unauthorized`).
+      description: |
+        The token is missing, invalid or expired, a sign-out or a new password has ended it,
+        or the account no longer exists (`unauthorized`).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -630,6 +693,15 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     Unprocessable:
       description: Invalid body (`validation_error`) or an unknown referenced id or email (`invalid_reference`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooManyRequests:
+      description: Too many attempts from this client (`too_many_requests`).
+      headers:
+        Retry-After:
+          description: Seconds until the client may try again.
+          schema: { type: integer, minimum: 1 }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -783,6 +855,12 @@ components:
         role: { type: string, enum: [reader, librarian, admin] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+
+    SignIn:
+      type: object
+      properties:
+        token: { type: string }
+        user: { $ref: "#/components/schemas/User" }
 
     LoanCreate:
       type: object

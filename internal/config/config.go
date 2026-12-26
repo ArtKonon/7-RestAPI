@@ -19,9 +19,8 @@ const MinJWTSecretBytes = 32
 
 // Config holds every setting the server reads at startup.
 type Config struct {
-	Port           string
-	DatabaseURL    string
-	MigrationsPath string
+	Port        string
+	DatabaseURL string
 	// DBLogLevel is one of silent, error, warn, info. Info logs every SQL query,
 	// which the theme 8 check relies on to count SELECTs.
 	DBLogLevel string
@@ -46,7 +45,6 @@ func Load() (Config, error) {
 	cfg := Config{
 		Port:           getenv("PORT", "8080"),
 		DatabaseURL:    getenv("DATABASE_URL", DefaultDatabaseURL),
-		MigrationsPath: getenv("MIGRATIONS_PATH", "migrations"),
 		DBLogLevel:     logLevel,
 		JWTSecret:      os.Getenv("JWT_SECRET"),
 		GinMode:        ginMode,

@@ -42,7 +42,7 @@ func run() error {
 	}
 	gin.SetMode(cfg.GinMode)
 
-	if err := repository.RunMigrations(cfg.DatabaseURL, cfg.MigrationsPath); err != nil {
+	if err := repository.RunMigrations(cfg.DatabaseURL); err != nil {
 		return fmt.Errorf("run migrations: %w", err)
 	}
 	db, err := repository.NewDB(cfg.DatabaseURL, cfg.DBLogLevel)
@@ -63,7 +63,7 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("ensure admin account: %w", err)
 		}
-		log.Printf("admin account %s is ready", cfg.AdminEmail)
+		log.Print("the account of ADMIN_EMAIL is an admin")
 	}
 
 	server := &http.Server{
@@ -83,10 +83,7 @@ func run() error {
 
 	select {
 	case err := <-serverErr:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("server: %w", err)
-		}
-		return nil
+		return fmt.Errorf("server: %w", err)
 	case <-ctx.Done():
 		log.Println("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

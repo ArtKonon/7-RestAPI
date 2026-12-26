@@ -25,11 +25,6 @@ type FlatBookHandler struct {
 	lastID int        // an id is not used again after a delete
 }
 
-// NewFlatBookHandler returns a handler with its own, empty storage.
-func NewFlatBookHandler() *FlatBookHandler {
-	return &FlatBookHandler{}
-}
-
 // flatFields is what a client sends. A missing or null text stays empty, so it is rejected
 // like a blank one. The year and the description are optional: nil is null in the answer.
 type flatFields struct {

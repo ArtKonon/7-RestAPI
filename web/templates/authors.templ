@@ -90,7 +90,7 @@ templ AuthorFormPage(author model.Author, problem string, viewer Viewer) {
 				<label for="bio">Bio</label>
 				<textarea id="bio" name="bio" rows="6">{ author.BioText() }</textarea>
 			</div>
-			<div class="form-actions left">
+			<div class="form-actions">
 				<a class="button secondary" href="/authors">Cancel</a>
 				<button class="button primary" type="submit">Save changes</button>
 			</div>

@@ -6,20 +6,19 @@ import (
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
-	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"github.com/golang-migrate/migrate/v4/source/iofs"
+
+	"libratrack/migrations"
 )
 
-// RunMigrations applies every pending up migration from migrationsPath. The schema is
-// managed only by these SQL files; GORM never creates or alters tables.
-func RunMigrations(databaseURL, migrationsPath string) error {
-	if databaseURL == "" {
-		return errors.New("database URL is empty")
+// RunMigrations applies every up migration that the database does not have yet. The schema
+// is managed only by these SQL files; GORM never creates or alters tables.
+func RunMigrations(databaseURL string) error {
+	files, err := iofs.New(migrations.Files, ".")
+	if err != nil {
+		return fmt.Errorf("read the migrations: %w", err)
 	}
-	if migrationsPath == "" {
-		migrationsPath = "migrations"
-	}
-
-	m, err := migrate.New("file://"+migrationsPath, databaseURL)
+	m, err := migrate.NewWithSourceInstance("iofs", files, databaseURL)
 	if err != nil {
 		return fmt.Errorf("create migrate runner: %w", err)
 	}

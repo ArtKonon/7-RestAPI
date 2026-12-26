@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
@@ -16,18 +17,18 @@ const (
 
 // Copy is a physical copy of a book.
 type Copy struct {
-	ID          int       `json:"id" gorm:"primaryKey"`
-	BookID      int       `json:"book_id" gorm:"not null"`
-	InventoryNo string    `json:"inventory_no" gorm:"not null"`
-	Status      string    `json:"status" gorm:"not null;default:available"`
+	ID          int       `json:"id"`
+	BookID      int       `json:"book_id"`
+	InventoryNo string    `json:"inventory_no"`
+	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// Normalize trims the texts and returns an error when the inventory number breaks a
-// rule. A blank status becomes the default of the column.
+// Normalize trims the texts, sets the default status and returns an error when the
+// inventory number breaks a rule.
 func (c *Copy) Normalize() error {
-	c.Status = strings.TrimSpace(c.Status)
+	c.Status = cmp.Or(strings.TrimSpace(c.Status), CopyStatusAvailable)
 	return validate.Required("inventory number", &c.InventoryNo, validate.MaxInventoryNoLength)
 }
 

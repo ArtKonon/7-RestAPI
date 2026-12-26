@@ -21,13 +21,10 @@ const SwaggerContentSecurityPolicy = "default-src 'self'; script-src 'self' http
 // frame-ancestors, nosniff so a response is used only as its Content-Type says, and
 // a Referrer-Policy that sends no page address to other sites. A handler may replace
 // the policy for its own pages (Swagger UI does).
-func SecurityHeaders() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		header := c.Writer.Header()
-		header.Set("Content-Security-Policy", ContentSecurityPolicy)
-		header.Set("X-Frame-Options", "DENY")
-		header.Set("X-Content-Type-Options", "nosniff")
-		header.Set("Referrer-Policy", "same-origin")
-		c.Next()
-	}
+func SecurityHeaders(c *gin.Context) {
+	header := c.Writer.Header()
+	header.Set("Content-Security-Policy", ContentSecurityPolicy)
+	header.Set("X-Frame-Options", "DENY")
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Referrer-Policy", "same-origin")
 }

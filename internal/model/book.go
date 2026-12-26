@@ -24,15 +24,15 @@ const (
 // Book is the catalog entity stored in the books table. The JSON shape of a book is
 // defined by the handler DTOs, not by this struct.
 type Book struct {
-	ID            int      `gorm:"primaryKey"`
-	Title         string   `gorm:"not null"`
-	ISBN          string   `gorm:"column:isbn;not null"`
-	CategoryID    int      `gorm:"not null"`
-	Category      Category `gorm:"foreignKey:CategoryID"`
+	ID            int
+	Title         string
+	ISBN          string
+	CategoryID    int
+	Category      Category
 	Authors       []Author `gorm:"many2many:book_authors"`
 	PublishedYear *int
 	Description   *string
-	Status        string `gorm:"not null;default:available"`
+	Status        string
 	Price         *float64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
@@ -81,15 +81,14 @@ func (b *Book) Normalize() error {
 	return nil
 }
 
-// AuthorNames joins the author names with ", " for the author column of the web catalog.
-func (b Book) AuthorNames() string {
-	names := make([]string, 0, len(b.Authors))
-	for _, author := range b.Authors {
-		if name := strings.TrimSpace(author.FullName); name != "" {
-			names = append(names, name)
-		}
+// AuthorNames joins the author names: with ", " for the list of the web catalog, and with a
+// line break for the form.
+func (b Book) AuthorNames(separator string) string {
+	names := make([]string, len(b.Authors))
+	for i, author := range b.Authors {
+		names[i] = author.FullName
 	}
-	return strings.Join(names, ", ")
+	return strings.Join(names, separator)
 }
 
 // PriceText returns the price as "39.50", or "" when there is none.
